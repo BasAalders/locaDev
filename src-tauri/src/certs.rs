@@ -18,7 +18,6 @@ fn ca_root(dirs: &DataDirs) -> PathBuf {
 }
 
 /// Creates the CA if needed and trusts it (Windows asks once).
-#[expect(dead_code, reason = "called by the first-run setup (plan Task 9)")]
 pub fn ensure_ca(dirs: &DataDirs) -> Result<(), String> {
     let ca = ca_root(dirs);
     std::fs::create_dir_all(&ca).map_err(|e| e.to_string())?;

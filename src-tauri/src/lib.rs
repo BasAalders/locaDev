@@ -5,7 +5,9 @@ mod commands;
 mod control_server;
 mod effects;
 pub mod hosts_helper;
+mod setup;
 mod sys;
+mod tray;
 
 use effects::RealEffects;
 use locadev_core::control::authorize;
@@ -13,6 +15,7 @@ use locadev_core::paths::DataDirs;
 use locadev_core::sites::Sites;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 /// Set by `scripts/install.ps1` and the self-update build; `dev` otherwise.
 pub const VERSION: &str = match option_env!("LOCADEV_VERSION") {
@@ -28,6 +31,8 @@ pub type SharedSites = Arc<Mutex<Sites<RealEffects>>>;
 
 pub struct AppState {
     pub sites: SharedSites,
+    /// Why nginx did not start (busy port, missing tool), for the window.
+    pub startup_error: Mutex<Option<String>>,
 }
 
 pub fn run() {
@@ -35,31 +40,59 @@ pub fn run() {
     if let Err(e) = sys::job::enter_job() {
         eprintln!("locaDev: could not create the job object: {e}");
     }
+
     let app = tauri::Builder::default()
         // First plugin: a second start focuses the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            tray::show_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         // Runs only in the first instance (the plugin above ends a second one
         // before this), so a second start never rewrites the running app's files.
         .setup(|app| {
             let dirs = DataDirs::from_env()?;
-            let sites = Sites::start(dirs.clone(), RealEffects::new(dirs))
+            let sites = Sites::start(dirs.clone(), RealEffects::new(dirs.clone()))
                 .map_err(|e| format!("locaDev could not read its settings: {e}"))?;
+            let php = sites.cfg.settings.default_php.clone();
             let sites: SharedSites = Arc::new(Mutex::new(sites));
             app.manage(AppState {
                 sites: sites.clone(),
+                startup_error: Mutex::new(None),
             });
             start_control_server(app.handle().clone(), sites);
+            tray::create(app.handle())?;
+            // nginx serves the off pages while the app runs (after setup).
+            if locadev_core::setup::missing_parts(&dirs, &php).is_empty() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let r = setup::start_services(&handle);
+                    *handle.state::<AppState>().startup_error.lock().unwrap() = r.err();
+                    let _ = handle.emit("sites-changed", ());
+                });
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::app_info])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                first_close_notice(window.app_handle());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::setup_status,
+            commands::run_setup,
+            commands::start_services,
+            commands::list_sites,
+            commands::add_site,
+            commands::remove_site,
+            commands::set_site_on,
+            commands::open_site,
+            commands::open_folder,
+        ])
         .build(tauri::generate_context!())
         .expect("locaDev could not start");
 
@@ -73,6 +106,25 @@ pub fn run() {
     });
 }
 
+/// The first time the window is closed: say the app is still in the tray.
+fn first_close_notice(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+    if sites.cfg.settings.tray_notice_shown {
+        return;
+    }
+    sites.cfg.settings.tray_notice_shown = true;
+    let _ = sites.cfg.save(&sites.dirs.config_file());
+    let _ = app
+        .notification()
+        .builder()
+        .title("locaDev is still running")
+        .body("It is in the tray, next to the clock. Quit it from there.")
+        .show();
+}
+
 fn start_control_server(app: tauri::AppHandle, sites: SharedSites) {
     let port = sites.lock().unwrap().cfg.settings.control_port;
     let turn_on: control_server::TurnOn = Arc::new(move |site, origin, token| {
@@ -81,7 +133,10 @@ fn start_control_server(app: tauri::AppHandle, sites: SharedSites) {
         let Some(name) = authorize(&s.cfg, site, origin, token) else {
             return StatusCode::FORBIDDEN;
         };
-        match s.set_on(&name, true) {
+        let r = s.set_on(&name, true);
+        drop(s);
+        tray::refresh(&app);
+        match r {
             Ok(()) => {
                 let _ = app.emit("sites-changed", ());
                 StatusCode::NO_CONTENT

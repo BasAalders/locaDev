@@ -1,0 +1,80 @@
+<script lang="ts">
+	import ExternalLink from '@lucide/svelte/icons/external-link';
+	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Button from 'family-ui/ui/Button.svelte';
+	import type { SiteView } from '$lib/api';
+	import { switchLabel } from './sites';
+
+	interface Props {
+		site: SiteView;
+		/** A switch or remove is running for this site. */
+		busy: boolean;
+		ontoggle: (on: boolean) => void;
+		onopen: () => void;
+		onfolder: () => void;
+		onremove: () => void;
+	}
+	let { site, busy, ontoggle, onopen, onfolder, onremove }: Props = $props();
+</script>
+
+<tr aria-busy={busy}>
+	<td class="col-on">
+		<input
+			type="checkbox"
+			class="switch"
+			role="switch"
+			aria-label={switchLabel(site)}
+			title={switchLabel(site)}
+			checked={site.on}
+			disabled={busy}
+			onchange={(e) => ontoggle(e.currentTarget.checked)}
+		/>
+	</td>
+	<td>
+		<div class="site-name">{site.name}</div>
+		<!-- An off site opens its off page, which has a Turn on button. -->
+		<button type="button" class="link-btn mono" onclick={onopen}>{site.url}</button>
+	</td>
+	<td class="mono muted path" title={site.path}>{site.path}</td>
+	<td>{site.php}</td>
+	<td class="col-acts">
+		<div class="row-acts">
+			{#if busy}<span class="faint small">Working…</span>{/if}
+			<Button size="sm" variant="secondary" icon={ExternalLink} onclick={onopen} disabled={busy}>Open</Button>
+			<Button size="sm" variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {site.name}" title="Open folder" onclick={onfolder} />
+			<Button size="sm" variant="ghost" icon={Trash2} iconOnly aria-label="Remove {site.name}" title="Remove" onclick={onremove} disabled={busy} />
+		</div>
+	</td>
+</tr>
+
+<style>
+	.col-on {
+		width: 64px;
+	}
+	.site-name {
+		font-weight: var(--weight-semibold);
+	}
+	.mono {
+		font-family: var(--font-mono);
+		font-size: var(--text-xs);
+	}
+	.path {
+		max-width: 320px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.col-acts {
+		text-align: right;
+	}
+	.row-acts {
+		display: flex;
+		gap: 6px;
+		justify-content: flex-end;
+		align-items: center;
+	}
+	.small {
+		font-size: var(--text-xs);
+	}
+</style>

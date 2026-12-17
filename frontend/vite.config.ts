@@ -9,6 +9,7 @@ export default defineConfig({
 	server: { port: 1420, strictPort: true },
 	test: {
 		include: ['tests/unit/**/*.test.ts'],
+		alias: { '$lib': new URL('./src/lib', import.meta.url).pathname },
 		environment: 'node'
 	}
 });

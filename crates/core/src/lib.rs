@@ -11,6 +11,7 @@ pub mod paths;
 pub mod php;
 pub mod plan;
 pub mod ports;
+pub mod setup;
 pub mod sites;
 pub mod spawn;
 pub mod supervisor;

@@ -1,16 +1,241 @@
 <script lang="ts">
+	// Sites (mockup A, the list): Add folder, one row per site, on/off switch.
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { listen } from '@tauri-apps/api/event';
+	import { getCurrentWebview } from '@tauri-apps/api/webview';
+	import { open as pickFolder } from '@tauri-apps/plugin-dialog';
+	import CircleX from '@lucide/svelte/icons/circle-x';
+	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import Globe from '@lucide/svelte/icons/globe';
+	import Plus from '@lucide/svelte/icons/plus';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Alert from 'family-ui/ui/Alert.svelte';
+	import Button from 'family-ui/ui/Button.svelte';
 	import EmptyState from 'family-ui/ui/EmptyState.svelte';
+	import Input from 'family-ui/ui/Input.svelte';
+	import Modal from 'family-ui/ui/Modal.svelte';
+	import Skeleton from 'family-ui/ui/Skeleton.svelte';
+	import { toast } from 'family-ui/stores/toast';
+	import {
+		listSites,
+		openFolder,
+		openSite,
+		removeSite,
+		setSiteOn,
+		setupStatus,
+		startServices,
+		type SetupStatus,
+		type SiteView
+	} from '$lib/api';
+	import SiteRow from '$lib/sites/SiteRow.svelte';
+	import { addFolder, errorMessage, summary } from '$lib/sites/sites';
+
+	let sites = $state<SiteView[] | null>(null);
+	let loadError = $state<string | null>(null);
+	let status = $state<SetupStatus | null>(null);
+	let busy = $state<Record<string, boolean>>({});
+	let adding = $state(false);
+	let starting = $state(false);
+
+	// Name clash: ask for another name.
+	let rename = $state<{ path: string; taken: string; value: string; error: string | null } | null>(null);
+	// Remove: confirm first.
+	let removing = $state<SiteView | null>(null);
+
+	async function load() {
+		loadError = null;
+		try {
+			sites = await listSites();
+			status = await setupStatus();
+		} catch (e) {
+			loadError = errorMessage(e);
+		}
+	}
+
+	async function add(path: string, wanted?: string) {
+		adding = true;
+		const r = await addFolder(path, wanted);
+		adding = false;
+		if (r.kind === 'added') {
+			rename = null;
+			toast('ok', `${r.name}.bas added`, 'It is off. Turn it on to serve it.');
+		} else if (r.kind === 'taken') {
+			if (rename) rename.error = `${r.name} is taken too. Try another name.`;
+			else rename = { path, taken: r.name, value: r.suggestion, error: null };
+		} else {
+			rename = null;
+			toast('bad', "The folder wasn't added", r.message);
+		}
+		await load();
+	}
+
+	async function chooseFolder() {
+		const picked = await pickFolder({ directory: true, multiple: false, title: 'Add a folder as a site' });
+		if (typeof picked === 'string') await add(picked);
+	}
+
+	async function toggle(site: SiteView, on: boolean) {
+		busy[site.name] = true;
+		try {
+			await setSiteOn(site.name, on);
+		} catch (e) {
+			toast('bad', `${site.name} could not be turned ${on ? 'on' : 'off'}`, errorMessage(e));
+		}
+		busy[site.name] = false;
+		await load();
+	}
+
+	async function confirmRemove() {
+		const site = removing;
+		if (!site) return;
+		removing = null;
+		busy[site.name] = true;
+		try {
+			await removeSite(site.name);
+			toast('ok', `${site.name}.bas removed`, 'The folder itself was not touched.');
+		} catch (e) {
+			toast('bad', `${site.name} was not removed`, errorMessage(e));
+		}
+		busy[site.name] = false;
+		await load();
+	}
+
+	async function act(f: () => Promise<void>, what: string) {
+		try {
+			await f();
+		} catch (e) {
+			toast('bad', what, errorMessage(e));
+		}
+	}
+
+	async function retryStart() {
+		starting = true;
+		await act(startServices, "The web server didn't start");
+		starting = false;
+		await load();
+	}
+
+	onMount(() => {
+		const stops: Array<() => void> = [];
+		void (async () => {
+			try {
+				const s = await setupStatus();
+				if (s.needed) {
+					await goto('/setup', { replaceState: true });
+					return;
+				}
+			} catch {
+				// load() shows the error.
+			}
+			await load();
+		})();
+		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
+		void listen<string>('site-error', (e) => toast('bad', 'A site could not be turned on', e.payload)).then((u) =>
+			stops.push(u)
+		);
+		// Folders dropped on the window are added one by one.
+		void getCurrentWebview()
+			.onDragDropEvent(async (e) => {
+				if (e.payload.type !== 'drop') return;
+				for (const p of e.payload.paths) await add(p);
+			})
+			.then((u) => stops.push(u));
+		return () => stops.forEach((s) => s());
+	});
 </script>
 
 <div class="page">
 	<div class="page-head">
 		<div>
 			<h1>Sites</h1>
-			<p>Each folder you add becomes <code>https://&lt;name&gt;.bas</code>.</p>
+			<p>{sites ? summary(sites) : 'Each folder you add becomes https://<name>.bas.'}</p>
+		</div>
+		<div class="row">
+			<Button variant="secondary" icon={Plus} disabled title="Coming in the next milestone">New Laravel site</Button>
+			<Button variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 		</div>
 	</div>
+
+	{#if status && !status.needed && !status.nginx_running}
+		<Alert tone="warning" title="The web server is not running">
+			<p>{status.error ?? 'Sites cannot be reached until it runs.'}</p>
+			{#if status.busy_ports.length}
+				<p>Ports in use by another program: {status.busy_ports.map((p) => p.port).join(', ')}.</p>
+			{/if}
+			{#snippet action()}
+				<Button size="sm" icon={RefreshCw} loading={starting} onclick={retryStart}>Try again</Button>
+			{/snippet}
+		</Alert>
+	{/if}
+
 	<div class="card">
-		<EmptyState icon={Globe} title="No sites yet">Adding folders comes with the next step of this milestone.</EmptyState>
+		{#if loadError}
+			<EmptyState icon={CircleX} tone="danger" title="The sites didn't load">
+				{loadError}
+				{#snippet actions()}
+					<Button size="sm" icon={RefreshCw} onclick={load}>Try again</Button>
+				{/snippet}
+			</EmptyState>
+		{:else if !sites}
+			<div class="card-body stack-14" aria-label="Loading sites">
+				{#each [0, 1, 2] as i (i)}<Skeleton height="36px" />{/each}
+			</div>
+		{:else if sites.length === 0}
+			<EmptyState icon={Globe} title="No sites yet">
+				Add a project folder, or drop one on this window. It becomes https://&lt;name&gt;.bas and starts off.
+				{#snippet actions()}
+					<Button size="sm" variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
+				{/snippet}
+			</EmptyState>
+		{:else}
+			<div class="table-wrap">
+				<table class="table">
+					<thead>
+						<tr><th>On</th><th>Site</th><th>Folder</th><th>PHP</th><th><span class="sr-only">Actions</span></th></tr>
+					</thead>
+					<tbody>
+						{#each sites as site (site.name)}
+							<SiteRow
+								{site}
+								busy={!!busy[site.name]}
+								ontoggle={(on) => toggle(site, on)}
+								onopen={() => act(() => openSite(site.name), "The site didn't open")}
+								onfolder={() => act(() => openFolder(site.name), "The folder didn't open")}
+								onremove={() => (removing = site)}
+							/>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
 	</div>
 </div>
+
+<Modal open={!!rename} title="Choose another name" onclose={() => (rename = null)}>
+	{#if rename}
+		<form
+			id="rename-form"
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				if (rename) void add(rename.path, rename.value);
+			}}
+		>
+			<p class="hint">A site called <b>{rename.taken}</b> already exists. This folder needs its own name.</p>
+			<Input id="site-name" label="Site name" mono bind:value={rename.value} error={rename.error} hint="Becomes https://{rename.value || '…'}.bas" />
+		</form>
+	{/if}
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (rename = null)}>Cancel</Button>
+		<Button variant="primary" type="submit" form="rename-form" loading={adding}>Add site</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={!!removing} title="Remove {removing?.name ?? ''}.bas?" onclose={() => (removing = null)}>
+	<p>The site stops and its name leaves the hosts file (Windows asks for permission). The folder and its files stay as they are.</p>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (removing = null)}>Cancel</Button>
+		<Button variant="danger" onclick={confirmRemove}>Remove</Button>
+	{/snippet}
+</Modal>

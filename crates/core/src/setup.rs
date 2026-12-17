@@ -1,0 +1,315 @@
+//! First-run setup (design §6.2): which tools are missing, installing a
+//! downloaded tool into the data folder, and writing nginx's and PHP's config.
+
+use crate::paths::DataDirs;
+use crate::tools::{ToolKind, ToolSpec, extract_zip, php_ini, verify_sha256};
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+/// `name.exe` on Windows.
+pub fn exe_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    Nginx,
+    Mkcert,
+    Php(String),
+    NginxConfig,
+}
+
+/// Where a tool is installed: `tools/<id>`, or `tools/php/<minor>` for PHP.
+pub fn tool_dir(dirs: &DataDirs, spec: &ToolSpec, php_minor: Option<&str>) -> PathBuf {
+    match (spec.id, php_minor) {
+        ("php", Some(minor)) => dirs.php(minor),
+        _ => dirs.tools().join(spec.id),
+    }
+}
+
+pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    if !dirs.tools().join("nginx").join(exe_name("nginx")).is_file() {
+        out.push(Part::Nginx);
+    }
+    if !dirs
+        .tools()
+        .join("mkcert")
+        .join(exe_name("mkcert"))
+        .is_file()
+    {
+        out.push(Part::Mkcert);
+    }
+    if !dirs.php(default_php).join(exe_name("php-cgi")).is_file() {
+        out.push(Part::Php(default_php.to_string()));
+    }
+    if !dirs
+        .nginx_prefix()
+        .join("conf")
+        .join("nginx.conf")
+        .is_file()
+    {
+        out.push(Part::NginxConfig);
+    }
+    out
+}
+
+/// Checks the download, then replaces the tool's folder. A bad download
+/// leaves the installed version untouched.
+pub fn install_tool(
+    dirs: &DataDirs,
+    spec: &ToolSpec,
+    php_minor: Option<&str>,
+    bytes: &[u8],
+) -> Result<()> {
+    if let Some(expected) = &spec.sha256 {
+        verify_sha256(bytes, expected).with_context(|| format!("{} {}", spec.id, spec.version))?;
+    }
+    let dest = tool_dir(dirs, spec, php_minor);
+    let parent = dest.parent().context("tool folder has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    // Unpack beside the old version, then swap, so a failure keeps the old one.
+    let fresh = with_suffix(&dest, ".new");
+    let _ = std::fs::remove_dir_all(&fresh);
+    std::fs::create_dir_all(&fresh)?;
+    let unpacked = match &spec.kind {
+        ToolKind::Zip { strip_top_dir } => extract_zip(bytes, &fresh, *strip_top_dir),
+        ToolKind::Exe { file_name } => {
+            std::fs::write(fresh.join(file_name), bytes).map_err(Into::into)
+        }
+    };
+    if let Err(e) = unpacked {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(e.context(format!(
+            "{} {} could not be unpacked",
+            spec.id, spec.version
+        )));
+    }
+    let old = with_suffix(&dest, ".old");
+    let _ = std::fs::remove_dir_all(&old);
+    if dest.exists() {
+        std::fs::rename(&dest, &old)?;
+    }
+    if let Err(e) = std::fs::rename(&fresh, &dest) {
+        if old.exists() {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// nginx's prefix folder: `conf/` (with nginx's own mime.types and
+/// fastcgi_params), `logs/`, `temp/`, `sites/`, and `conf/nginx.conf`.
+pub fn write_nginx_conf(dirs: &DataDirs) -> Result<()> {
+    let prefix = dirs.nginx_prefix();
+    let conf = prefix.join("conf");
+    for sub in ["conf", "logs", "temp", "sites"] {
+        std::fs::create_dir_all(prefix.join(sub))?;
+    }
+    let shipped = dirs.tools().join("nginx").join("conf");
+    for f in ["mime.types", "fastcgi_params"] {
+        copy(&shipped.join(f), &conf.join(f))?;
+    }
+    let main = crate::nginx::render_main(&conf.join("mime.types"), &dirs.nginx_sites());
+    std::fs::write(conf.join("nginx.conf"), main)?;
+    Ok(())
+}
+
+/// `tools/php/8.4` → `tools/php/8.4.new` (not `8.new`).
+fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+    let mut s = p.as_os_str().to_os_string();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .with_context(|| format!("cannot copy {}", from.display()))
+}
+
+/// `php.ini` next to `php-cgi`, enabling the extensions that ship with it.
+pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
+    let dir = dirs.php(minor);
+    let ext = dir.join("ext");
+    let available: Vec<String> = std::fs::read_dir(&ext)
+        .map(|r| {
+            r.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    std::fs::write(dir.join("php.ini"), php_ini(&ext, &available))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::pinned_tools;
+    use std::io::Write;
+
+    fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, body) in entries {
+            w.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    fn sha(b: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    }
+
+    fn spec(id: &'static str) -> ToolSpec {
+        pinned_tools().into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    fn php_spec() -> ToolSpec {
+        ToolSpec {
+            id: "php",
+            version: "8.4.15".into(),
+            url: "x".into(),
+            sha256: None,
+            kind: ToolKind::Zip {
+                strip_top_dir: false,
+            },
+        }
+    }
+
+    fn touch(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+
+    #[test]
+    fn everything_missing_on_a_new_pc_then_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        assert_eq!(
+            missing_parts(&d, "8.4"),
+            vec![
+                Part::Nginx,
+                Part::Mkcert,
+                Part::Php("8.4".into()),
+                Part::NginxConfig
+            ]
+        );
+        touch(&d.tools().join("nginx").join(exe_name("nginx")));
+        touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
+        touch(&d.php("8.4").join(exe_name("php-cgi")));
+        touch(&d.nginx_prefix().join("conf/nginx.conf"));
+        assert!(missing_parts(&d, "8.4").is_empty());
+    }
+
+    #[test]
+    fn tool_dirs() {
+        let d = DataDirs::new("/data".into());
+        assert_eq!(tool_dir(&d, &spec("nginx"), None), d.tools().join("nginx"));
+        assert_eq!(tool_dir(&d, &php_spec(), Some("8.4")), d.php("8.4"));
+    }
+
+    #[test]
+    fn install_zip_replaces_old_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        touch(&d.tools().join("nginx/old.txt"));
+        let z = zip_of(&[
+            ("nginx-1.28.0/nginx.exe", "new"),
+            ("nginx-1.28.0/conf/mime.types", "m"),
+        ]);
+        install_tool(&d, &spec("nginx"), None, &z).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.tools().join("nginx/nginx.exe")).unwrap(),
+            "new"
+        );
+        assert!(!d.tools().join("nginx/old.txt").exists());
+    }
+
+    #[test]
+    fn bad_download_keeps_installed_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        touch(&d.php("8.4").join("php-cgi.exe"));
+        let mut s = php_spec();
+        s.sha256 = Some("00".repeat(32));
+        assert!(install_tool(&d, &s, Some("8.4"), &zip_of(&[("php-cgi.exe", "new")])).is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php-cgi.exe")).unwrap(),
+            "x"
+        );
+        // A damaged zip with a good checksum: also untouched.
+        let junk = b"not a zip".to_vec();
+        s.sha256 = Some(sha(&junk));
+        assert!(install_tool(&d, &s, Some("8.4"), &junk).is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php-cgi.exe")).unwrap(),
+            "x"
+        );
+    }
+
+    #[test]
+    fn install_exe_checks_sha_and_writes_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        let mut s = spec("mkcert");
+        assert!(install_tool(&d, &s, None, b"wrong").is_err());
+        assert!(!d.tools().join("mkcert/mkcert.exe").exists());
+        s.sha256 = Some(sha(b"exe"));
+        install_tool(&d, &s, None, b"exe").unwrap();
+        assert_eq!(
+            std::fs::read(d.tools().join("mkcert/mkcert.exe")).unwrap(),
+            b"exe"
+        );
+    }
+
+    #[test]
+    fn nginx_conf_uses_nginx_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        std::fs::create_dir_all(d.tools().join("nginx/conf")).unwrap();
+        std::fs::write(d.tools().join("nginx/conf/mime.types"), "types {}").unwrap();
+        std::fs::write(
+            d.tools().join("nginx/conf/fastcgi_params"),
+            "fastcgi_param A b;",
+        )
+        .unwrap();
+        write_nginx_conf(&d).unwrap();
+        let p = d.nginx_prefix();
+        assert_eq!(
+            std::fs::read_to_string(p.join("conf/fastcgi_params")).unwrap(),
+            "fastcgi_param A b;"
+        );
+        assert!(p.join("conf/mime.types").exists());
+        for sub in ["logs", "temp", "sites"] {
+            assert!(p.join(sub).is_dir(), "{sub}");
+        }
+        let main = std::fs::read_to_string(p.join("conf/nginx.conf")).unwrap();
+        assert!(main.contains("sites/*.conf"));
+        assert!(main.contains("conf/mime.types"));
+    }
+
+    #[test]
+    fn php_ini_lists_shipped_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        touch(&d.php("8.4").join("ext/php_curl.dll"));
+        touch(&d.php("8.4").join("ext/php_mbstring.dll"));
+        write_php_ini(&d, "8.4").unwrap();
+        let ini = std::fs::read_to_string(d.php("8.4").join("php.ini")).unwrap();
+        assert!(ini.contains("extension=curl") && ini.contains("extension=mbstring"));
+        assert!(!ini.contains("extension=gd"));
+    }
+}

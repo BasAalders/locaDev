@@ -1,0 +1,43 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const invoke = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
+
+const { addFolder, errorMessage, suggestName, summary, switchLabel } = await import('../../src/lib/sites/sites');
+
+const site = (name: string, on = false) => ({ name, url: `https://${name}.bas`, path: `C:\\p\\${name}`, php: '8.4', on });
+
+beforeEach(() => invoke.mockReset());
+
+describe('sites view', () => {
+	it('sites view shows off by default', () => {
+		const list = [site('shop'), site('blog')];
+		expect(summary(list)).toBe('2 sites · 0 on');
+		expect(switchLabel(list[0]!)).toBe('Turn shop on');
+		expect(summary([site('a', true)])).toBe('1 site · 1 on');
+		expect(switchLabel(site('a', true))).toBe('Turn a off');
+	});
+
+	it('name clash opens the rename prompt with suggestion "shop-2"', async () => {
+		invoke.mockRejectedValueOnce({ kind: 'taken', name: 'shop' });
+		const r = await addFolder('C:\\p\\Shop');
+		expect(invoke).toHaveBeenCalledWith('add_site', { path: 'C:\\p\\Shop', wanted: null });
+		expect(r).toEqual({ kind: 'taken', name: 'shop', suggestion: 'shop-2' });
+		expect(suggestName('shop-2')).toBe('shop-3');
+		expect(suggestName('a-b')).toBe('a-b-2');
+	});
+
+	it('a typed name is sent with the folder', async () => {
+		invoke.mockResolvedValueOnce('shop-2');
+		expect(await addFolder('C:\\p\\Shop', 'shop-2')).toEqual({ kind: 'added', name: 'shop-2' });
+		expect(invoke).toHaveBeenCalledWith('add_site', { path: 'C:\\p\\Shop', wanted: 'shop-2' });
+	});
+
+	it('error toast shows Rust message', async () => {
+		const msg = 'shop.bas was not added: Windows asked for permission to change the hosts file and it was not given.';
+		invoke.mockRejectedValueOnce({ kind: 'error', message: msg });
+		expect(await addFolder('C:\\p\\shop')).toEqual({ kind: 'error', message: msg });
+		expect(errorMessage('plain string from Rust')).toBe('plain string from Rust');
+		expect(errorMessage(new Error('boom'))).toBe('boom');
+	});
+});

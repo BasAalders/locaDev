@@ -1,10 +1,49 @@
 // Typed wrappers around the Tauri commands (src-tauri/src/commands.rs).
 import { invoke } from '@tauri-apps/api/core';
 
-export interface AppInfo {
+export interface SiteView {
+	name: string;
+	url: string;
+	path: string;
+	php: string;
+	on: boolean;
+}
+
+export interface SettingsView {
 	version: string;
 	commit: string;
 	data_dir: string;
+	default_php: string;
 }
 
-export const appInfo = () => invoke<AppInfo>('app_info');
+export interface PortInUse {
+	port: number;
+	owner: string | null;
+}
+
+export interface SetupStatus {
+	needed: boolean;
+	busy_ports: PortInUse[];
+	nginx_running: boolean;
+	error: string | null;
+}
+
+export interface SetupProgress {
+	step: string;
+	done: number;
+	total: number;
+	bytes: number;
+	size: number;
+}
+
+export const getSettings = () => invoke<SettingsView>('get_settings');
+export const setupStatus = () => invoke<SetupStatus>('setup_status');
+export const runSetup = () => invoke<void>('run_setup');
+export const startServices = () => invoke<void>('start_services');
+export const listSites = () => invoke<SiteView[]>('list_sites');
+/** Rejects with `{kind: 'taken', name}` or `{kind: 'error', message}`. */
+export const addSite = (path: string, wanted: string | null) => invoke<string>('add_site', { path, wanted });
+export const removeSite = (name: string) => invoke<void>('remove_site', { name });
+export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
+export const openSite = (name: string) => invoke<void>('open_site', { name });
+export const openFolder = (name: string) => invoke<void>('open_folder', { name });

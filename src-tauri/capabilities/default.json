@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "What the main window may call.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "opener:allow-open-url", "opener:allow-open-path"]
+  "permissions": ["core:default", "dialog:allow-open", "opener:allow-open-url", "opener:allow-open-path", "notification:default"]
 }
