@@ -7,4 +7,6 @@ pub mod names;
 pub mod nginx;
 pub mod paths;
 pub mod php;
+pub mod ports;
+pub mod supervisor;
 pub mod tools;
