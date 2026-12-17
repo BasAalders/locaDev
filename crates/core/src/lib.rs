@@ -2,5 +2,6 @@
 //! Windows-only code lives in `src-tauri/src/sys`.
 
 pub mod config;
+pub mod hosts;
 pub mod names;
 pub mod paths;
