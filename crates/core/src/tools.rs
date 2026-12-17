@@ -1,0 +1,297 @@
+//! Tools locaDev downloads into its data folder: nginx, mkcert and PHP.
+
+use anyhow::{Result, anyhow, bail};
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolKind {
+    Zip { strip_top_dir: bool },
+    Exe { file_name: &'static str },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    pub id: &'static str,
+    pub version: String,
+    pub url: String,
+    pub sha256: Option<String>,
+    pub kind: ToolKind,
+}
+
+/// nginx and mkcert, at pinned versions and checksums.
+pub fn pinned_tools() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            id: "nginx",
+            version: "1.28.0".into(),
+            url: "https://nginx.org/download/nginx-1.28.0.zip".into(),
+            sha256: None,
+            kind: ToolKind::Zip {
+                strip_top_dir: true,
+            },
+        },
+        ToolSpec {
+            id: "mkcert",
+            version: "v1.4.4".into(),
+            url: "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-windows-amd64.exe".into(),
+            sha256: Some(
+                "d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398".into(),
+            ),
+            kind: ToolKind::Exe {
+                file_name: "mkcert.exe",
+            },
+        },
+    ]
+}
+
+/// The newest non-thread-safe x64 build of PHP `minor` (e.g. `"8.4"`) in
+/// windows.php.net's `releases.json`.
+pub fn php_from_releases_json(json: &str, minor: &str) -> Result<ToolSpec> {
+    let all: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| anyhow!("PHP's list of releases could not be read: {e}"))?;
+    let rel = all
+        .get(minor)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| anyhow!("PHP {minor} is not in PHP's list of Windows releases"))?;
+    let version = rel
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("PHP {minor} has no version in the list"))?;
+    let (_, build) = rel
+        .iter()
+        .find(|(k, _)| k.starts_with("nts-") && k.ends_with("-x64"))
+        .ok_or_else(|| anyhow!("PHP {minor} has no 64-bit non-thread-safe build"))?;
+    let path = build["zip"]["path"]
+        .as_str()
+        .ok_or_else(|| anyhow!("PHP {minor} build has no zip path"))?;
+    let sha = build["zip"]["sha256"].as_str().map(str::to_string);
+    Ok(ToolSpec {
+        id: "php",
+        version: version.to_string(),
+        url: format!("https://windows.php.net/downloads/releases/{path}"),
+        sha256: sha,
+        kind: ToolKind::Zip {
+            strip_top_dir: false,
+        },
+    })
+}
+
+/// Unpacks a zip into `dest`; refuses any entry that would land outside it.
+pub fn extract_zip(bytes: &[u8], dest: &Path, strip_top_dir: bool) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    // Check every entry before writing any of them.
+    let mut plan = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let raw = entry.name().to_string();
+        let rel = entry
+            .enclosed_name()
+            .ok_or_else(|| anyhow!("the download has an unsafe file path: {raw}"))?;
+        let rel = if strip_top_dir {
+            let mut parts = rel.components();
+            parts.next();
+            parts.as_path().to_path_buf()
+        } else {
+            rel
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        plan.push((i, rel, entry.is_dir()));
+    }
+    for (i, rel, is_dir) in plan {
+        let out = dest.join(rel);
+        if is_dir {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut entry = archive.by_index(i)?;
+        let mut file = std::fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut file)?;
+    }
+    Ok(())
+}
+
+pub fn verify_sha256(bytes: &[u8], expected: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let got: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !got.eq_ignore_ascii_case(expected.trim()) {
+        bail!("the download is damaged or changed (checksum {got}, expected {expected})");
+    }
+    Ok(())
+}
+
+/// `php.ini` for local development; enables only extensions whose DLL exists.
+pub fn php_ini(ext_dir: &Path, available: &[String]) -> String {
+    const EXTS: [&str; 13] = [
+        "curl",
+        "fileinfo",
+        "gd",
+        "intl",
+        "mbstring",
+        "mysqli",
+        "openssl",
+        "pdo_mysql",
+        "pdo_sqlite",
+        "sqlite3",
+        "zip",
+        "exif",
+        "sodium",
+    ];
+    let dir = ext_dir.to_string_lossy().replace('\\', "/");
+    let mut ini = format!(
+        "; Written by locaDev.\n\
+         extension_dir = \"{dir}\"\n\
+         memory_limit = 512M\n\
+         upload_max_filesize = 128M\n\
+         post_max_size = 128M\n\
+         max_execution_time = 120\n\
+         display_errors = On\n\
+         error_reporting = E_ALL\n\
+         SMTP = 127.0.0.1\n\
+         smtp_port = 1025\n\n"
+    );
+    for ext in EXTS {
+        let dll = format!("php_{ext}.dll");
+        if available.iter().any(|a| a.eq_ignore_ascii_case(&dll)) {
+            ini.push_str(&format!("extension={ext}\n"));
+        }
+    }
+    ini
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const FIXTURE: &str = r#"{
+      "8.3": {"version": "8.3.28",
+              "ts-vs16-x64": {"zip": {"path": "php-8.3.28-Win32-vs16-x64.zip", "sha256": "11"}},
+              "nts-vs16-x64": {"zip": {"path": "php-8.3.28-nts-Win32-vs16-x64.zip", "sha256": "22"}}},
+      "8.4": {"version": "8.4.15",
+              "ts-vs17-x64": {"zip": {"path": "php-8.4.15-Win32-vs17-x64.zip", "sha256": "cd"}},
+              "nts-vs17-x86": {"zip": {"path": "php-8.4.15-nts-Win32-vs17-x86.zip", "sha256": "ef"}},
+              "nts-vs17-x64": {"zip": {"path": "php-8.4.15-nts-Win32-vs17-x64.zip", "sha256": "ab"}}}
+    }"#;
+
+    fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, body) in entries {
+            w.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn pinned_tools_are_nginx_and_mkcert() {
+        let t = pinned_tools();
+        let nginx = t.iter().find(|t| t.id == "nginx").unwrap();
+        assert_eq!(nginx.url, "https://nginx.org/download/nginx-1.28.0.zip");
+        assert_eq!(
+            nginx.kind,
+            ToolKind::Zip {
+                strip_top_dir: true
+            }
+        );
+        let mkcert = t.iter().find(|t| t.id == "mkcert").unwrap();
+        assert_eq!(
+            mkcert.sha256.as_deref(),
+            Some("d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398")
+        );
+    }
+
+    #[test]
+    fn php_pick_from_fixture() {
+        let t = php_from_releases_json(FIXTURE, "8.4").unwrap();
+        assert_eq!(t.id, "php");
+        assert_eq!(t.version, "8.4.15");
+        assert_eq!(
+            t.url,
+            "https://windows.php.net/downloads/releases/php-8.4.15-nts-Win32-vs17-x64.zip"
+        );
+        assert_eq!(t.sha256.as_deref(), Some("ab"));
+        assert_eq!(
+            t.kind,
+            ToolKind::Zip {
+                strip_top_dir: false
+            }
+        );
+    }
+
+    #[test]
+    fn php_unknown_minor_is_error() {
+        assert!(php_from_releases_json(FIXTURE, "7.1").is_err());
+        assert!(php_from_releases_json("not json", "8.4").is_err());
+    }
+
+    #[test]
+    fn zip_strips_top_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let z = zip_of(&[
+            ("nginx-1.28.0/nginx.exe", "exe"),
+            ("nginx-1.28.0/conf/mime.types", "m"),
+        ]);
+        extract_zip(&z, dir.path(), true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("nginx.exe")).unwrap(),
+            "exe"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("conf/mime.types")).unwrap(),
+            "m"
+        );
+        assert!(!dir.path().join("nginx-1.28.0").exists());
+    }
+
+    #[test]
+    fn zip_keeps_layout_without_strip() {
+        let dir = tempfile::tempdir().unwrap();
+        extract_zip(&zip_of(&[("ext/php_gd.dll", "d")]), dir.path(), false).unwrap();
+        assert!(dir.path().join("ext/php_gd.dll").exists());
+    }
+
+    #[test]
+    fn zip_slip_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("dest");
+        let z = zip_of(&[("ok.txt", "1"), ("../evil.txt", "x")]);
+        assert!(extract_zip(&z, &dest, false).is_err());
+        assert!(!root.path().join("evil.txt").exists());
+        assert!(
+            !dest.join("ok.txt").exists(),
+            "nothing written when any entry is bad"
+        );
+    }
+
+    #[test]
+    fn sha_mismatch_is_error() {
+        // sha256("abc")
+        let good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_sha256(b"abc", good).unwrap();
+        verify_sha256(b"abc", &good.to_uppercase()).unwrap();
+        assert!(verify_sha256(b"abd", good).is_err());
+    }
+
+    #[test]
+    fn php_ini_only_enables_present_dlls() {
+        let ini = php_ini(
+            Path::new("C:/x/php/8.4/ext"),
+            &["php_curl.dll".into(), "php_gd.dll".into()],
+        );
+        assert!(ini.contains("extension_dir = \"C:/x/php/8.4/ext\""));
+        assert!(ini.contains("extension=curl\n"));
+        assert!(ini.contains("extension=gd\n"));
+        assert!(!ini.contains("extension=intl"));
+        assert!(ini.contains("memory_limit = 512M"));
+        assert!(ini.contains("smtp_port = 1025"));
+    }
+}
