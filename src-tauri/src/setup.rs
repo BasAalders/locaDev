@@ -4,7 +4,9 @@
 use crate::{AppState, certs};
 use locadev_core::paths::DataDirs;
 use locadev_core::ports::check_ports;
-use locadev_core::setup::{Part, install_tool, missing_parts, write_nginx_conf, write_php_ini};
+use locadev_core::setup::{
+    Part, install_tool, missing_parts, write_composer_bat, write_nginx_conf, write_php_ini,
+};
 use locadev_core::tools::{ToolSpec, php_from_releases_json, pinned_tools};
 use serde::Serialize;
 use std::io::Read;
@@ -128,6 +130,9 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
     let _ = app.emit("setup-progress", step("Settings", done));
     write_nginx_conf(dirs).map_err(|e| format!("could not write nginx's settings: {e:#}"))?;
     write_php_ini(dirs, default_php).map_err(|e| format!("could not write php.ini: {e:#}"))?;
+    if dirs.tool("composer").join("composer.phar").is_file() {
+        write_composer_bat(dirs).map_err(|e| format!("could not write composer.bat: {e}"))?;
+    }
     done += 1;
 
     let _ = app.emit("setup-progress", step("Local certificate authority", done));

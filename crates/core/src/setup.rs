@@ -182,6 +182,17 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("cannot copy {}", from.display()))
 }
 
+/// `tools\composer\composer.bat`, so `composer` works in a terminal whose
+/// PATH has that folder and a `php` (Open terminal here).
+pub fn write_composer_bat(dirs: &DataDirs) -> std::io::Result<()> {
+    let dir = dirs.tool("composer");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("composer.bat"),
+        "@php \"%~dp0composer.phar\" %*\r\n",
+    )
+}
+
 /// `php.ini` next to `php-cgi`, enabling the extensions that ship with it.
 pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
     let dir = dirs.php(minor);
@@ -235,6 +246,15 @@ mod tests {
                 strip_top_dir: false,
             },
         }
+    }
+
+    #[test]
+    fn composer_bat_calls_the_phar_next_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(dir.path().into());
+        write_composer_bat(&d).unwrap();
+        let text = std::fs::read_to_string(d.tool("composer").join("composer.bat")).unwrap();
+        assert_eq!(text, "@php \"%~dp0composer.phar\" %*\r\n");
     }
 
     fn touch(p: &Path) {

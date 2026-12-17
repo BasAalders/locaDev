@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Default)]
 pub struct StdSpawner {
@@ -81,18 +83,88 @@ impl Spawner for StdSpawner {
         let Some(mut child) = self.children.lock().unwrap().remove(&pid) else {
             return Ok(());
         };
-        #[cfg(windows)]
-        {
-            // The whole tree (nginx's workers too). Arguments, not a shell string.
-            let mut cmd = Command::new("taskkill");
-            cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let _ = quiet(&mut cmd).status();
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_tree_of(&mut child);
         Ok(())
+    }
+}
+
+/// Kills a child and, on Windows, everything it started (nginx's workers,
+/// Composer's git and unzip). Arguments, not a shell string.
+pub fn kill_tree_of(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = quiet(&mut cmd).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// How a command run to the end went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// A sentence: "stopped with exit code: 1", "cannot start …".
+    Failed(String),
+    Cancelled,
+}
+
+/// Runs `s` to the end with its output appended to `s.log`. Turning `cancel`
+/// on kills its whole tree. A failure adds a `locaDev: …` line to the log.
+pub fn run_to_end(s: &ProcSpec, cancel: &AtomicBool) -> std::result::Result<(), RunError> {
+    let note = |text: &str| {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&s.log)
+        {
+            let _ = writeln!(f, "\nlocaDev: {text}");
+        }
+    };
+    let failed = |text: String| {
+        note(&text);
+        RunError::Failed(text)
+    };
+    if let Some(dir) = s.log.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| RunError::Failed(format!("cannot make {}: {e}", dir.display())))?;
+    }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&s.log)
+        .map_err(|e| RunError::Failed(format!("cannot open the log {}: {e}", s.log.display())))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| RunError::Failed(e.to_string()))?;
+    let mut cmd = Command::new(&s.exe);
+    cmd.args(&s.args)
+        .current_dir(&s.cwd)
+        .envs(s.env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    let mut child = quiet(&mut cmd)
+        .spawn()
+        .map_err(|e| failed(format!("cannot start {}: {e}", s.exe.display())))?;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            kill_tree_of(&mut child);
+            note("cancelled");
+            return Err(RunError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(failed(format!("stopped with {status}"))),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                kill_tree_of(&mut child);
+                return Err(failed(format!("lost track of {}: {e}", s.exe.display())));
+            }
+        }
     }
 }
 
@@ -100,6 +172,7 @@ impl Spawner for StdSpawner {
 mod tests {
     use super::*;
     use crate::supervisor::Supervisor;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     fn sh(name: &str, script: &str, log: &Path) -> ProcSpec {
@@ -112,6 +185,56 @@ mod tests {
             log: log.into(),
             graceful: None,
         }
+    }
+
+    #[test]
+    fn run_to_end_reports_failure_and_logs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("logs/job.log");
+        let cancel = AtomicBool::new(false);
+        let r = run_to_end(&sh("job", "echo hi; exit 3", &log), &cancel);
+        match r {
+            Err(RunError::Failed(m)) => assert!(m.contains('3'), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("hi\n"), "{text}");
+        assert!(text.contains("locaDev: "), "{text}");
+    }
+
+    #[test]
+    fn run_to_end_succeeds_and_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("job.log");
+        std::fs::write(&log, "before\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        run_to_end(&sh("job", "echo after", &log), &cancel).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "before\nafter\n");
+    }
+
+    #[test]
+    fn run_to_end_says_when_it_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = sh("job", "true", &dir.path().join("job.log"));
+        spec.exe = dir.path().join("no-such-program");
+        let r = run_to_end(&spec, &AtomicBool::new(false));
+        assert!(matches!(r, Err(RunError::Failed(m)) if m.starts_with("cannot start")));
+    }
+
+    #[test]
+    fn run_to_end_can_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("job.log");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            c2.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let r = run_to_end(&sh("job", "sleep 30", &log), &cancel);
+        assert_eq!(r, Err(RunError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

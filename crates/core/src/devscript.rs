@@ -97,8 +97,8 @@ pub fn dev_spec(
     p: &DevProc,
     base_path: &OsStr,
 ) -> ProcSpec {
-    let (exe, args) = command(dirs, site, p.program, &p.args);
-    let mut env = run_env(dirs, site, base_path);
+    let (exe, args) = command(dirs, &site.php, p.program, &p.args);
+    let mut env = run_env(dirs, &site.php, base_path);
     env.push(("APP_URL".into(), format!("https://{}.bas", site.name)));
     env.push(("VITE_DEV_SERVER_KEY".into(), path_str(key)));
     env.push(("VITE_DEV_SERVER_CERT".into(), path_str(cert)));
@@ -120,14 +120,45 @@ pub fn install_spec(dirs: &DataDirs, site: &Site, which: Install, base_path: &Os
         Install::Npm => (Program::Npm, vec!["install"]),
     };
     let args: Vec<String> = args.into_iter().map(String::from).collect();
-    let (exe, args) = command(dirs, site, program, &args);
+    let (exe, args) = command(dirs, &site.php, program, &args);
     ProcSpec {
         name: dev_proc_name(&site.name, "install"),
         exe,
         args,
         cwd: site.path.clone(),
-        env: run_env(dirs, site, base_path),
+        env: run_env(dirs, &site.php, base_path),
         log: dirs.site_logs(&site.name).join("install.log"),
+        graceful: None,
+    }
+}
+
+/// A one-off command with the app's tools (PHP `php`, Node, Composer), for
+/// work that is not a site's dev process (New Laravel site).
+#[allow(clippy::too_many_arguments)]
+pub fn tool_spec(
+    dirs: &DataDirs,
+    php: &str,
+    program: Program,
+    args: &[String],
+    cwd: &Path,
+    log: &Path,
+    extra_env: &[(&str, &str)],
+    base_path: &OsStr,
+) -> ProcSpec {
+    let (exe, args) = command(dirs, php, program, args);
+    let mut env = run_env(dirs, php, base_path);
+    env.extend(
+        extra_env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    ProcSpec {
+        name: "job".into(),
+        exe,
+        args,
+        cwd: cwd.to_path_buf(),
+        env,
+        log: log.to_path_buf(),
         graceful: None,
     }
 }
@@ -140,13 +171,13 @@ fn path_str(p: &Path) -> String {
 /// `node <cli.js>`, Composer as `php composer.phar`.
 fn command(
     dirs: &DataDirs,
-    site: &Site,
+    php: &str,
     program: Program,
     args: &[String],
 ) -> (PathBuf, Vec<String>) {
     let node_dir = dirs.tool("node");
     let node = node_dir.join(exe_name("node"));
-    let php = dirs.php(&site.php).join(exe_name("php"));
+    let php = dirs.php(php).join(exe_name("php"));
     let npm_bin = node_dir.join("node_modules").join("npm").join("bin");
     let with = |first: PathBuf| {
         std::iter::once(path_str(&first))
@@ -162,11 +193,12 @@ fn command(
     }
 }
 
-/// `PATH` = the app's Node, the site's PHP, then the app's own `PATH`, so
-/// scripts that call `node`, `php` or `npm` get the app's tools; and the
-/// app's own `php.ini` for every PHP they start.
-fn run_env(dirs: &DataDirs, site: &Site, base_path: &OsStr) -> Vec<(String, String)> {
-    let dirs_first = [dirs.tool("node"), dirs.php(&site.php)];
+/// `PATH` = the app's Node, the site's PHP, the app's Composer, then the
+/// app's own `PATH`, so scripts (and the terminal) that call `node`, `php`,
+/// `npm` or `composer` get the app's tools; and the app's own `php.ini` for
+/// every PHP they start.
+pub fn run_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(String, String)> {
+    let dirs_first = [dirs.tool("node"), dirs.php(php), dirs.tool("composer")];
     let all: Vec<PathBuf> = dirs_first
         .into_iter()
         .chain(std::env::split_paths(base_path).filter(|p| !p.as_os_str().is_empty()))
@@ -178,7 +210,7 @@ fn run_env(dirs: &DataDirs, site: &Site, base_path: &OsStr) -> Vec<(String, Stri
         ("PATH".into(), path),
         // php.exe reads PHPRC before its own folder: point it at the app's
         // php.ini, and let no other install add its ini files.
-        ("PHPRC".into(), path_str(&dirs.php(&site.php))),
+        ("PHPRC".into(), path_str(&dirs.php(php))),
         ("PHP_INI_SCAN_DIR".into(), String::new()),
     ]
 }
@@ -674,6 +706,47 @@ mod tests {
         assert_eq!(s.cwd, PathBuf::from("/sites/shop"));
         assert_eq!(s.log, d.site_logs("shop").join("vite.log"));
         assert!(s.graceful.is_none());
+    }
+
+    #[test]
+    fn tool_spec_runs_composer_with_the_chosen_php_and_extra_env() {
+        let d = DataDirs::new("/data".into());
+        let s = tool_spec(
+            &d,
+            "8.3",
+            Program::Composer,
+            &["create-project".into()],
+            Path::new("/p"),
+            Path::new("/l/create.log"),
+            &[("LARAVEL_INSTALLER_DEFER_HOOKS", "1")],
+            OsStr::new(""),
+        );
+        assert_eq!(s.exe, d.php("8.3").join(exe_name("php")));
+        assert!(s.args[0].ends_with("composer.phar"), "{:?}", s.args);
+        assert_eq!(s.args[1], "create-project");
+        assert_eq!(s.cwd, PathBuf::from("/p"));
+        assert_eq!(s.log, PathBuf::from("/l/create.log"));
+        let phprc = d.php("8.3").to_string_lossy().into_owned();
+        assert_eq!(env_of(&s, "PHPRC"), Some(phprc.as_str()));
+        assert_eq!(env_of(&s, "LARAVEL_INSTALLER_DEFER_HOOKS"), Some("1"));
+        assert!(s.graceful.is_none());
+    }
+
+    #[test]
+    fn run_path_has_node_php_then_composer_first() {
+        let d = DataDirs::new("/data".into());
+        let env = run_env(&d, "8.4", OsStr::new("/usr/bin"));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        let parts: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert_eq!(
+            parts,
+            [
+                d.tool("node"),
+                d.php("8.4"),
+                d.tool("composer"),
+                PathBuf::from("/usr/bin")
+            ]
+        );
     }
 
     #[test]
