@@ -3,12 +3,15 @@
 //! order of steps and every rollback is tested here on any OS.
 
 use crate::config::{Config, Site};
+use crate::devscript::DevProc;
 use crate::names::{NameError, site_name_from_folder, unique_name};
 use crate::nginx::{self, SiteCtx};
 use crate::paths::DataDirs;
 use crate::php;
 use crate::plan;
-use std::collections::BTreeSet;
+use crate::project::inspect;
+use crate::services::{DbNeed, Service};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Result of running the elevated hosts helper.
@@ -30,6 +33,17 @@ pub trait Effects {
     fn nginx_reload(&mut self) -> Result<(), String>;
     fn start_pool(&mut self, php: &str) -> Result<(), String>;
     fn stop_pool(&mut self, php: &str) -> Result<(), String>;
+    /// Starts MariaDB or Meilisearch (`Ok` if it already runs).
+    fn start_service(&mut self, s: Service) -> Result<(), String>;
+    fn stop_service(&mut self, s: Service) -> Result<(), String>;
+    /// Makes the site's database (and user) on the local MariaDB if missing.
+    fn ensure_database(&mut self, n: &DbNeed) -> Result<(), String>;
+    /// Starts the site's dev processes. One message per process that could
+    /// not start; never fails the turn-on.
+    fn start_dev(&mut self, site: &Site, cert: &Path, key: &Path, procs: &[DevProc])
+    -> Vec<String>;
+    /// Stops every dev process of the site.
+    fn stop_dev(&mut self, site: &str);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +64,10 @@ pub struct Sites<E: Effects> {
     pub dirs: DataDirs,
     pub cfg: Config,
     pub on: BTreeSet<String>,
+    /// The services each on site uses.
+    pub needs: BTreeMap<String, BTreeSet<Service>>,
+    /// Per site, the dev processes that could not start at the last turn-on.
+    pub dev_errors: BTreeMap<String, Vec<String>>,
     pub effects: E,
 }
 
@@ -62,6 +80,8 @@ impl<E: Effects> Sites<E> {
             dirs,
             cfg,
             on: BTreeSet::new(),
+            needs: BTreeMap::new(),
+            dev_errors: BTreeMap::new(),
             effects,
         };
         std::fs::create_dir_all(sites.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
@@ -315,34 +335,93 @@ impl<E: Effects> Sites<E> {
             )));
         }
 
-        let mut after_on = self.on.clone();
         if on {
-            after_on.insert(name.to_string());
+            self.finish_on(&site, restore)
         } else {
-            after_on.remove(name);
+            self.finish_off(&site, restore)
         }
-        let before = plan::desired(&self.cfg, &self.on);
-        let after = plan::desired(&self.cfg, &after_on);
-        let (start, stop) = plan::pool_changes(&before, &after);
-        for (i, v) in start.iter().enumerate() {
-            if let Err(e) = self.effects.start_pool(v) {
-                for started in &start[..i] {
-                    let _ = self.effects.stop_pool(started);
-                }
-                restore(self);
-                return Err(SiteError::Other(format!("PHP {v} did not start: {e}")));
+    }
+
+    /// After the on vhost passed `nginx -t`: pools, services, the database,
+    /// reload, then the dev processes. A failure before the reload undoes
+    /// what this call started and restores the vhost.
+    fn finish_on(&mut self, site: &Site, restore: impl Fn(&Self)) -> Result<(), SiteError> {
+        let info = inspect(&site.path);
+        let mut after_on = self.on.clone();
+        after_on.insert(site.name.clone());
+        let mut after_needs = self.needs.clone();
+        after_needs.insert(site.name.clone(), info.needs.services.clone());
+        let before = plan::desired(&self.cfg, &self.on, &self.needs);
+        let after = plan::desired(&self.cfg, &after_on, &after_needs);
+        let (pools, _) = plan::pool_changes(&before, &after);
+        let (services, _) = plan::service_changes(&before, &after);
+
+        let mut started_pools: Vec<&String> = Vec::new();
+        let mut started_services: Vec<Service> = Vec::new();
+        let result = (|| {
+            for v in &pools {
+                self.effects
+                    .start_pool(v)
+                    .map_err(|e| format!("PHP {v} did not start: {e}"))?;
+                started_pools.push(v);
             }
-        }
-        if let Err(e) = self.effects.nginx_reload() {
-            for v in &start {
+            for s in &services {
+                self.effects
+                    .start_service(*s)
+                    .map_err(|e| format!("{} did not start: {e}", s.label()))?;
+                started_services.push(*s);
+            }
+            if let Some(db) = &info.needs.db {
+                self.effects
+                    .ensure_database(db)
+                    .map_err(|e| format!("the database {} could not be made: {e}", db.database))?;
+            }
+            self.effects
+                .nginx_reload()
+                .map_err(|e| format!("nginx did not reload: {e}"))
+        })();
+        if let Err(e) = result {
+            for s in started_services.iter().rev() {
+                let _ = self.effects.stop_service(*s);
+            }
+            for v in started_pools.iter().rev() {
                 let _ = self.effects.stop_pool(v);
             }
             restore(self);
-            return Err(SiteError::Other(format!("nginx did not reload: {e}")));
+            return Err(SiteError::Other(e));
         }
         self.on = after_on;
-        for v in &stop {
+        self.needs = after_needs;
+        let errors = if info.dev.procs.is_empty() {
+            Vec::new()
+        } else {
+            let (cert, key) = self.cert_files(&site.name);
+            self.effects.start_dev(site, &cert, &key, &info.dev.procs)
+        };
+        self.dev_errors.insert(site.name.clone(), errors);
+        Ok(())
+    }
+
+    /// After the off vhost passed `nginx -t`: reload, stop the dev processes,
+    /// then the pools and services no on site needs any more.
+    fn finish_off(&mut self, site: &Site, restore: impl Fn(&Self)) -> Result<(), SiteError> {
+        if let Err(e) = self.effects.nginx_reload() {
+            restore(self);
+            return Err(SiteError::Other(format!("nginx did not reload: {e}")));
+        }
+        self.effects.stop_dev(&site.name);
+        let before = plan::desired(&self.cfg, &self.on, &self.needs);
+        self.on.remove(&site.name);
+        self.needs.remove(&site.name);
+        self.dev_errors.remove(&site.name);
+        let after = plan::desired(&self.cfg, &self.on, &self.needs);
+        let (_, pools) = plan::pool_changes(&before, &after);
+        let (_, services) = plan::service_changes(&before, &after);
+        for v in &pools {
             let _ = self.effects.stop_pool(v);
+        }
+        for s in &services {
+            let _ = self.effects.stop_service(*s);
         }
         Ok(())
     }
@@ -356,11 +435,16 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
 mod tests {
     use super::*;
 
+    use crate::devscript::DevProc;
+    use crate::services::{DbNeed, Service, proc_name};
+
     #[derive(Default)]
     struct Fake {
         calls: Vec<String>,
         hosts: Option<HostsSync>,
         nginx_test_fails: bool,
+        fail_service: Option<Service>,
+        dev_errors: Vec<String>,
     }
 
     impl Effects for Fake {
@@ -395,6 +479,200 @@ mod tests {
             self.calls.push(format!("stop {php}"));
             Ok(())
         }
+        fn start_service(&mut self, s: Service) -> Result<(), String> {
+            self.calls.push(format!("start {}", proc_name(s)));
+            if self.fail_service == Some(s) {
+                Err("port 3306 is taken".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn stop_service(&mut self, s: Service) -> Result<(), String> {
+            self.calls.push(format!("stop {}", proc_name(s)));
+            Ok(())
+        }
+        fn ensure_database(&mut self, n: &DbNeed) -> Result<(), String> {
+            self.calls.push(format!("ensure db {}", n.database));
+            Ok(())
+        }
+        fn start_dev(
+            &mut self,
+            site: &Site,
+            cert: &Path,
+            key: &Path,
+            procs: &[DevProc],
+        ) -> Vec<String> {
+            assert!(
+                cert.to_string_lossy()
+                    .ends_with(&format!("{}.pem", site.name))
+            );
+            assert!(
+                key.to_string_lossy()
+                    .ends_with(&format!("{}.key", site.name))
+            );
+            let names: Vec<&str> = procs.iter().map(|p| p.name.as_str()).collect();
+            self.calls
+                .push(format!("dev {} {}", site.name, names.join(",")));
+            self.dev_errors.clone()
+        }
+        fn stop_dev(&mut self, site: &str) {
+            self.calls.push(format!("stop dev {site}"));
+        }
+    }
+
+    const LARAVEL: &str = r##"{"scripts":{"dev":["Composer\\Config::disableProcessTimeout",
+ "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"]}}"##;
+
+    /// A Laravel project: `.env` (if given), composer.json, package.json, artisan.
+    fn laravel(dir: &Path, env: Option<&str>) {
+        std::fs::create_dir_all(dir).unwrap();
+        if let Some(e) = env {
+            std::fs::write(dir.join(".env"), e).unwrap();
+        }
+        std::fs::write(dir.join("composer.json"), LARAVEL).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(dir.join("artisan"), "").unwrap();
+    }
+
+    fn after_test(calls: &[String]) -> Vec<&str> {
+        let i = calls.iter().position(|c| c == "nginx -t").unwrap();
+        calls[i + 1..].iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn turning_on_starts_services_then_reloads_then_dev() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("shop"),
+            Some("DB_CONNECTION=mysql\nDB_DATABASE=shop\n"),
+        );
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", true).unwrap();
+        assert_eq!(
+            after_test(&t.sites.effects.calls),
+            [
+                "start 8.4",
+                "start mariadb",
+                "ensure db shop",
+                "reload",
+                "dev shop queue,vite"
+            ]
+        );
+        assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::MariaDb]));
+        assert!(t.sites.dev_errors["shop"].is_empty());
+    }
+
+    #[test]
+    fn a_service_that_fails_rolls_back() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("shop"),
+            Some("DB_CONNECTION=mysql\nSCOUT_DRIVER=meilisearch\n"),
+        );
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let off = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.effects.fail_service = Some(Service::Meilisearch);
+        let err = t.sites.set_on("shop", true).unwrap_err().to_string();
+        assert!(
+            err.contains("Meilisearch") && err.contains("3306 is taken"),
+            "{err}"
+        );
+        let calls = &t.sites.effects.calls;
+        assert!(calls.contains(&"stop mariadb".to_string()), "{calls:?}");
+        assert!(calls.contains(&"stop 8.4".to_string()), "{calls:?}");
+        assert!(
+            calls.iter().position(|c| c == "stop mariadb")
+                < calls.iter().position(|c| c == "stop 8.4"),
+            "services stop before pools: {calls:?}"
+        );
+        assert!(!calls.contains(&"reload".to_string()));
+        assert!(!calls.iter().any(|c| c.starts_with("dev ")));
+        assert_eq!(
+            std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap(),
+            off
+        );
+        assert!(t.sites.on.is_empty());
+        assert!(t.sites.needs.is_empty());
+    }
+
+    #[test]
+    fn dev_failures_do_not_stop_the_site() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.dev_errors = vec!["vite: cannot start".into()];
+        t.sites.set_on("shop", true).unwrap();
+        assert!(t.sites.on.contains("shop"));
+        assert_eq!(t.sites.dev_errors["shop"], ["vite: cannot start"]);
+    }
+
+    #[test]
+    fn a_shared_service_stays_for_the_other_site() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("shop"),
+            Some("DB_CONNECTION=mysql\nDB_DATABASE=shop\n"),
+        );
+        laravel(
+            &t.projects.join("blog"),
+            Some("DB_CONNECTION=mariadb\nDB_DATABASE=blog\n"),
+        );
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.add(&t.projects.join("blog"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.set_on("blog", true).unwrap();
+        assert_eq!(
+            t.sites
+                .effects
+                .calls
+                .iter()
+                .filter(|c| *c == "start mariadb")
+                .count(),
+            1,
+            "{:?}",
+            t.sites.effects.calls
+        );
+        assert!(
+            t.sites
+                .effects
+                .calls
+                .contains(&"ensure db blog".to_string())
+        );
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", false).unwrap();
+        assert_eq!(
+            t.sites.effects.calls,
+            ["nginx -t", "reload", "stop dev shop"]
+        );
+        t.sites.effects.calls.clear();
+        t.sites.set_on("blog", false).unwrap();
+        assert_eq!(
+            t.sites.effects.calls,
+            [
+                "nginx -t",
+                "reload",
+                "stop dev blog",
+                "stop 8.4",
+                "stop mariadb"
+            ]
+        );
+        assert!(t.sites.needs.is_empty());
+        assert!(!t.sites.dev_errors.contains_key("blog"));
+    }
+
+    #[test]
+    fn a_site_without_env_starts_no_services() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", true).unwrap();
+        assert_eq!(
+            after_test(&t.sites.effects.calls),
+            ["start 8.4", "reload", "dev shop queue,vite"]
+        );
     }
 
     struct T {
@@ -630,12 +908,15 @@ mod tests {
         t.sites.set_on("shop", false).unwrap();
         assert_eq!(
             t.sites.effects.calls,
-            ["nginx -t", "reload"],
+            ["nginx -t", "reload", "stop dev shop"],
             "blog still uses 8.4"
         );
         t.sites.effects.calls.clear();
         t.sites.set_on("blog", false).unwrap();
-        assert_eq!(t.sites.effects.calls, ["nginx -t", "reload", "stop 8.4"]);
+        assert_eq!(
+            t.sites.effects.calls,
+            ["nginx -t", "reload", "stop dev blog", "stop 8.4"]
+        );
         assert!(!t.sites.effects.calls.contains(&"hosts".to_string()));
     }
 

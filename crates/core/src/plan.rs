@@ -1,7 +1,8 @@
 //! What should be running, worked out from the config and which sites are on.
 
 use crate::config::Config;
-use std::collections::BTreeSet;
+use crate::services::Service;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Desired {
@@ -9,15 +10,40 @@ pub struct Desired {
     pub pools: BTreeSet<String>,
     /// Names of sites that are on (and exist).
     pub on: BTreeSet<String>,
+    /// Services an on site needs (never Mailpit: that one always runs).
+    pub services: BTreeSet<Service>,
 }
 
-pub fn desired(cfg: &Config, on: &BTreeSet<String>) -> Desired {
+/// `needs`: what each on site uses, from its `.env` when it was turned on.
+pub fn desired(
+    cfg: &Config,
+    on: &BTreeSet<String>,
+    needs: &BTreeMap<String, BTreeSet<Service>>,
+) -> Desired {
     let mut d = Desired::default();
     for site in cfg.sites.iter().filter(|s| on.contains(&s.name)) {
         d.on.insert(site.name.clone());
         d.pools.insert(site.php.clone());
+        if let Some(n) = needs.get(&site.name) {
+            d.services.extend(n.iter().copied());
+        }
     }
     d
+}
+
+/// Services to start and to stop, in `Service` order (MariaDB first).
+pub fn service_changes(before: &Desired, after: &Desired) -> (Vec<Service>, Vec<Service>) {
+    let start = after
+        .services
+        .difference(&before.services)
+        .copied()
+        .collect();
+    let stop = before
+        .services
+        .difference(&after.services)
+        .copied()
+        .collect();
+    (start, stop)
 }
 
 /// Pools to start and to stop to get from `before` to `after`.
@@ -31,6 +57,7 @@ pub fn pool_changes(before: &Desired, after: &Desired) -> (Vec<String>, Vec<Stri
 mod tests {
     use super::*;
     use crate::config::Site;
+    use std::collections::BTreeMap;
 
     fn cfg() -> Config {
         let mut c = Config::default();
@@ -47,28 +74,51 @@ mod tests {
 
     #[test]
     fn desired_pools_only_for_on_sites() {
-        let d = desired(&cfg(), &set(&["old"]));
+        let d = desired(&cfg(), &set(&["old"]), &BTreeMap::new());
         assert_eq!(d.pools, set(&["8.3"]));
         assert_eq!(d.on, set(&["old"]));
-        assert_eq!(desired(&cfg(), &set(&[])), Desired::default());
+        assert_eq!(
+            desired(&cfg(), &set(&[]), &BTreeMap::new()),
+            Desired::default()
+        );
+    }
+
+    #[test]
+    fn desired_services_only_for_on_sites() {
+        use crate::services::Service;
+        let needs = BTreeMap::from([
+            ("shop".to_string(), BTreeSet::from([Service::MariaDb])),
+            ("old".to_string(), BTreeSet::from([Service::Meilisearch])),
+        ]);
+        let d = desired(&cfg(), &set(&["shop", "blog"]), &needs);
+        assert_eq!(d.services, BTreeSet::from([Service::MariaDb]));
+        let all = desired(&cfg(), &set(&["shop", "old"]), &needs);
+        assert_eq!(
+            service_changes(&d, &all),
+            (vec![Service::Meilisearch], vec![])
+        );
+        assert_eq!(
+            service_changes(&all, &Desired::default()),
+            (vec![], vec![Service::MariaDb, Service::Meilisearch])
+        );
     }
 
     #[test]
     fn unknown_on_site_is_ignored() {
-        let d = desired(&cfg(), &set(&["gone"]));
+        let d = desired(&cfg(), &set(&["gone"]), &BTreeMap::new());
         assert_eq!(d, Desired::default());
     }
 
     #[test]
     fn two_sites_same_php_one_pool() {
-        let d = desired(&cfg(), &set(&["shop", "blog"]));
+        let d = desired(&cfg(), &set(&["shop", "blog"]), &BTreeMap::new());
         assert_eq!(d.pools, set(&["8.4"]));
     }
 
     #[test]
     fn pool_changes_start_and_stop() {
-        let before = desired(&cfg(), &set(&["shop"]));
-        let after = desired(&cfg(), &set(&["old"]));
+        let before = desired(&cfg(), &set(&["shop"]), &BTreeMap::new());
+        let after = desired(&cfg(), &set(&["old"]), &BTreeMap::new());
         assert_eq!(
             pool_changes(&before, &after),
             (vec!["8.3".to_string()], vec!["8.4".to_string()])
@@ -77,8 +127,8 @@ mod tests {
 
     #[test]
     fn pool_stays_while_another_site_uses_it() {
-        let before = desired(&cfg(), &set(&["shop", "blog"]));
-        let after = desired(&cfg(), &set(&["blog"]));
+        let before = desired(&cfg(), &set(&["shop", "blog"]), &BTreeMap::new());
+        let after = desired(&cfg(), &set(&["blog"]), &BTreeMap::new());
         assert_eq!(pool_changes(&before, &after), (vec![], vec![]));
     }
 }

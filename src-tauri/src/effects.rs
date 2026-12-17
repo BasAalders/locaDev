@@ -3,8 +3,11 @@
 
 use crate::certs;
 use crate::sys::elevate;
+use locadev_core::config::Site;
+use locadev_core::devscript::DevProc;
 use locadev_core::paths::DataDirs;
 use locadev_core::php::{self, WORKERS};
+use locadev_core::services::{DbNeed, Service};
 use locadev_core::sites::{Effects, HostsSync};
 use locadev_core::spawn::{StdSpawner, quiet};
 use locadev_core::supervisor::{ProcSpec, ProcSpecStop, ProcState, Supervisor};
@@ -192,6 +195,33 @@ impl Effects for RealEffects {
         }
         Ok(())
     }
+
+    fn start_service(&mut self, _s: Service) -> Result<(), String> {
+        Err("not yet".into())
+    }
+
+    fn stop_service(&mut self, _s: Service) -> Result<(), String> {
+        Err("not yet".into())
+    }
+
+    fn ensure_database(&mut self, _n: &DbNeed) -> Result<(), String> {
+        Err("not yet".into())
+    }
+
+    fn start_dev(
+        &mut self,
+        _site: &Site,
+        _cert: &Path,
+        _key: &Path,
+        procs: &[DevProc],
+    ) -> Vec<String> {
+        procs
+            .iter()
+            .map(|p| format!("{}: not yet", p.name))
+            .collect()
+    }
+
+    fn stop_dev(&mut self, _site: &str) {}
 }
 
 #[cfg(all(test, unix))]
