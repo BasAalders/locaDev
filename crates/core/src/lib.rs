@@ -16,3 +16,4 @@ pub mod sites;
 pub mod spawn;
 pub mod supervisor;
 pub mod tools;
+pub mod update;

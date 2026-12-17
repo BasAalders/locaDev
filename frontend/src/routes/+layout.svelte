@@ -5,12 +5,20 @@
 	import { page } from '$app/state';
 	import { startAppearance } from '$lib/appearance/settings';
 	import { NAV, isCurrent, pageTitle } from '$lib/nav';
+	import { update, watchUpdate } from '$lib/update';
 	import Toast from 'family-ui/ui/Toast.svelte';
 
 	let { children }: { children: Snippet } = $props();
 	const title = $derived(pageTitle(page.url.pathname));
 
-	onMount(startAppearance);
+	onMount(() => {
+		const stopAppearance = startAppearance();
+		const stopUpdate = watchUpdate();
+		return () => {
+			stopAppearance();
+			stopUpdate();
+		};
+	});
 </script>
 
 <svelte:head><title>{title} · locaDev</title></svelte:head>
@@ -33,6 +41,9 @@
 						aria-current={isCurrent(item.href, page.url.pathname) ? 'page' : undefined}
 					>
 						<Icon /><span>{item.label}</span>
+						{#if item.href === '/settings' && $update?.available}
+							<span class="nav-dot" role="img" aria-label="A new version is available"></span>
+						{/if}
 					</a>
 				{/each}
 			</nav>

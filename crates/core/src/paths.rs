@@ -47,6 +47,10 @@ impl DataDirs {
     pub fn nginx_sites(&self) -> PathBuf {
         self.nginx_prefix().join("sites")
     }
+    /// The app's own clone of locaDev, built by the self-update (§6.10).
+    pub fn source(&self) -> PathBuf {
+        self.root.join("source")
+    }
     pub fn php(&self, version: &str) -> PathBuf {
         self.tools().join("php").join(version)
     }

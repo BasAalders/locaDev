@@ -91,6 +91,9 @@ try { Run (Join-Path $Source 'frontend\node_modules\.bin\tauri.cmd') @('build', 
 # 6. Run the installer (per user, no admin).
 $setup = Get-ChildItem (Join-Path $Source 'target\release\bundle\nsis') -Filter "*_${version}_x64-setup.exe" | Select-Object -First 1
 if (-not $setup) { Fail 'The build finished but no installer was found in target\release\bundle\nsis.' }
+# Program files go to Programs\locaDev: the installer's default would be the
+# data folder itself. /D must be the last argument and is not quoted.
+$programDir = Join-Path $env:LOCALAPPDATA 'Programs\locaDev'
 Say "Running $($setup.Name)"
-Start-Process -FilePath $setup.FullName -Wait
+Start-Process -FilePath $setup.FullName -ArgumentList "/D=$programDir" -Wait
 Say 'Done. Start locaDev from the Start menu.'

@@ -8,6 +8,7 @@ pub mod hosts_helper;
 mod setup;
 mod sys;
 mod tray;
+pub mod update;
 
 use effects::RealEffects;
 use locadev_core::control::authorize;
@@ -62,13 +63,21 @@ pub fn run() {
                 startup_error: Mutex::new(None),
             });
             start_control_server(app.handle().clone(), sites);
+            app.manage(update::UpdateState::default());
             tray::create(app.handle())?;
+            update::start_checks(app.handle().clone());
             // nginx serves the off pages while the app runs (after setup).
             if locadev_core::setup::missing_parts(&dirs, &php).is_empty() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let r = setup::start_services(&handle);
+                    let ok = r.is_ok();
                     *handle.state::<AppState>().startup_error.lock().unwrap() = r.err();
+                    let resume = update::take_resume_list(&handle);
+                    if ok {
+                        update::resume(&handle, resume);
+                        tray::refresh(&handle);
+                    }
                     let _ = handle.emit("sites-changed", ());
                 });
             }
@@ -92,6 +101,9 @@ pub fn run() {
             commands::set_site_on,
             commands::open_site,
             commands::open_folder,
+            commands::update_status,
+            commands::check_update,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("locaDev could not start");

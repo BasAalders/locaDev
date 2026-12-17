@@ -170,3 +170,22 @@ pub fn open_folder(app: AppHandle, state: State<'_, AppState>, name: String) -> 
         .open_path(site.path.display().to_string(), None::<&str>)
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn update_status(state: State<'_, crate::update::UpdateState>) -> crate::update::UpdateStatus {
+    state.status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<crate::update::UpdateStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::update::check(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::update::install(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}

@@ -1,0 +1,487 @@
+//! Self-update (design §6.10): fetch `main` into the app's own source folder,
+//! build it at below-normal priority, and only after a good build swap the exe
+//! and restart. The commands themselves come from core (`update`).
+
+use crate::{AppState, setup};
+use locadev_core::update::{
+    Cmd, CmdRunner, Found, Missing, SwapStep, build_cmds, build_then_swap, count_cmd, fetch_cmds,
+    known_commit_cmd, missing_build_tools, new_commits_cmd, notes_from_subjects, short_commit_cmd,
+    swap_plan, version_config_json, version_from_count,
+};
+use serde::Serialize;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Set by `--after-update`: turn the remembered sites back on after start.
+pub static AFTER_UPDATE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Serialize, Clone)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub notes: String,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct UpdateStatus {
+    pub current: String,
+    pub commit: String,
+    pub available: Option<UpdateInfo>,
+    pub missing: Vec<Missing>,
+    /// Seconds since 1970 of the last check.
+    pub last_check: Option<u64>,
+    pub error: Option<String>,
+    pub running: bool,
+}
+
+#[derive(Default)]
+pub struct UpdateState {
+    pub status: Mutex<UpdateStatus>,
+    pub busy: AtomicBool,
+}
+
+#[cfg(windows)]
+fn flags(cmd: &mut Command, below_normal: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    cmd.creation_flags(
+        CREATE_NO_WINDOW
+            | if below_normal {
+                BELOW_NORMAL_PRIORITY_CLASS
+            } else {
+                0
+            },
+    );
+}
+
+#[cfg(not(windows))]
+fn flags(_cmd: &mut Command, _below_normal: bool) {}
+
+fn command(c: &Cmd, below_normal: bool) -> Command {
+    let mut cmd = Command::new(&c.program);
+    cmd.args(&c.args).current_dir(&c.cwd).stdin(Stdio::null());
+    for (k, v) in &c.env {
+        cmd.env(k, v);
+    }
+    flags(&mut cmd, below_normal);
+    cmd
+}
+
+/// stdout of a short command, or its error output.
+fn output(c: &Cmd) -> Result<String, String> {
+    let out = command(c, false)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", c.program))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Runs the build steps with their output streamed line by line.
+struct Runner;
+
+impl CmdRunner for Runner {
+    fn run(&mut self, c: &Cmd, line: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
+        line(&format!("> {} {}", c.program, c.args.join(" ")));
+        let mut child = command(c, true)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("cannot run {}: {e}", c.program))?;
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let readers: Vec<_> = [
+            child
+                .stdout
+                .take()
+                .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for l in BufReader::new(r).lines().map_while(Result::ok) {
+                    let _ = tx.send(l);
+                }
+            })
+        })
+        .collect();
+        drop(tx);
+        for l in rx {
+            line(&l);
+        }
+        for r in readers {
+            let _ = r.join();
+        }
+        let status = child.wait()?;
+        anyhow::ensure!(status.success(), "{} stopped with {status}", c.program);
+        Ok(())
+    }
+}
+
+fn run_ok(c: &Cmd) -> bool {
+    command(c, false)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn probe(program: &str) -> Option<String> {
+    let c = Cmd {
+        program: program.into(),
+        args: vec!["--version".into()],
+        cwd: std::env::temp_dir(),
+        env: vec![],
+    };
+    output(&c).ok()
+}
+
+pub fn found_tools() -> Found {
+    let npm_major = probe(locadev_core::update::npm_program())
+        .and_then(|v| v.trim().split('.').next().and_then(|m| m.parse().ok()));
+    let msvc = std::env::var_os("ProgramFiles(x86)")
+        .map(|pf| PathBuf::from(pf).join("Microsoft Visual Studio/Installer/vswhere.exe"))
+        .filter(|p| p.is_file())
+        .and_then(|vswhere| {
+            let c = Cmd {
+                program: vswhere.to_string_lossy().into_owned(),
+                args: [
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ]
+                .map(String::from)
+                .to_vec(),
+                cwd: std::env::temp_dir(),
+                env: vec![],
+            };
+            output(&c).ok()
+        })
+        .is_some_and(|o| !o.trim().is_empty());
+    Found {
+        git: probe("git").is_some(),
+        node: probe("node").is_some(),
+        npm_major,
+        cargo: probe("cargo").is_some(),
+        rustup: probe("rustup").is_some(),
+        msvc,
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn source(app: &AppHandle) -> PathBuf {
+    let state = app.state::<AppState>();
+    let s = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+    s.dirs.source()
+}
+
+/// Fetches and lists new commits. Errors (offline, no access) go in the status.
+pub fn check(app: &AppHandle) -> UpdateStatus {
+    let mut st = UpdateStatus {
+        current: crate::VERSION.into(),
+        commit: crate::COMMIT.into(),
+        missing: missing_build_tools(&found_tools()),
+        last_check: Some(now()),
+        running: app.state::<UpdateState>().busy.load(Ordering::SeqCst),
+        ..Default::default()
+    };
+    let src = source(app);
+    let result = (|| -> Result<Option<UpdateInfo>, String> {
+        for c in fetch_cmds(&src) {
+            output(&c).map_err(|e| format!("could not fetch new versions: {e}"))?;
+        }
+        let known = run_ok(&known_commit_cmd(&src, crate::COMMIT));
+        let log = output(&new_commits_cmd(&src, crate::COMMIT, known))?;
+        let subjects: Vec<String> = log
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        if subjects.is_empty() {
+            return Ok(None);
+        }
+        let count: u32 = output(&count_cmd(&src))?
+            .trim()
+            .parse()
+            .map_err(|_| "bad commit count")?;
+        Ok(Some(UpdateInfo {
+            version: version_from_count(count),
+            notes: notes_from_subjects(&subjects),
+        }))
+    })();
+    match result {
+        Ok(a) => st.available = a,
+        Err(e) => st.error = Some(e),
+    }
+    *app.state::<UpdateState>().status.lock().unwrap() = st.clone();
+    let _ = app.emit("update-status", st.clone());
+    st
+}
+
+/// On start and hourly.
+pub fn start_checks(app: AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            check(&app);
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    });
+}
+
+fn apply_swap(steps: &[SwapStep]) -> Result<(), String> {
+    let mut renamed: Option<(PathBuf, PathBuf)> = None;
+    for step in steps {
+        let r = match step {
+            SwapStep::Remove(p) => match std::fs::remove_file(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+            SwapStep::Rename(a, b) => {
+                std::fs::rename(a, b).inspect(|_| renamed = Some((a.clone(), b.clone())))
+            }
+            SwapStep::Copy(a, b) => std::fs::copy(a, b).map(|_| ()),
+        };
+        if let Err(e) = r {
+            // Put the running version back.
+            if let Some((current, previous)) = &renamed {
+                let _ = std::fs::rename(previous, current);
+            }
+            return Err(format!("the new version could not be put in place: {e}"));
+        }
+    }
+    Ok(())
+}
+
+/// Starts the new exe outside the Job Object, so it outlives this one.
+fn start_new(exe: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "--after-update",
+        "--wait-pid",
+        &std::process::id().to_string(),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("the new version did not start: {e}"))
+}
+
+/// Builds and installs. Blocking: call off the main thread.
+pub fn install(app: &AppHandle) -> Result<(), String> {
+    let st = app.state::<UpdateState>();
+    if st.busy.swap(true, Ordering::SeqCst) {
+        return Err("an update is already running".into());
+    }
+    let r = install_inner(app);
+    st.busy.store(false, Ordering::SeqCst);
+    let _ = app.emit(
+        "update-state",
+        if r.is_ok() { "restarting" } else { "failed" },
+    );
+    r
+}
+
+fn install_inner(app: &AppHandle) -> Result<(), String> {
+    let missing = missing_build_tools(&found_tools());
+    if !missing.is_empty() {
+        let names: Vec<&str> = missing.iter().map(|m| m.name.as_str()).collect();
+        return Err(format!(
+            "these build tools are missing: {}",
+            names.join(", ")
+        ));
+    }
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let install_dir = current.parent().ok_or("no install folder")?.to_path_buf();
+    let src = source(app);
+    let built = src
+        .join("target")
+        .join("release")
+        .join(locadev_core::setup::exe_name("locadev"));
+    if built == current {
+        return Err(
+            "this copy runs from the build folder; install it with install.ps1 first".into(),
+        );
+    }
+    let data_root = src.parent().ok_or("no data folder")?.to_path_buf();
+    let _ = app.emit("update-state", "building");
+
+    for c in fetch_cmds(&src) {
+        output(&c).map_err(|e| format!("could not fetch: {e}"))?;
+    }
+    let count: u32 = output(&count_cmd(&src))?
+        .trim()
+        .parse()
+        .map_err(|_| "bad commit count")?;
+    let commit = output(&short_commit_cmd(&src))?.trim().to_string();
+    let version = version_from_count(count);
+    let version_file = data_root.join("build-version.json");
+    std::fs::write(&version_file, version_config_json(&version)).map_err(|e| e.to_string())?;
+    let https_git = run_ok(&Cmd {
+        program: "git".into(),
+        args: [
+            "ls-remote",
+            "https://github.com/BasAalders/family-ui.git",
+            "HEAD",
+        ]
+        .map(String::from)
+        .to_vec(),
+        cwd: src.clone(),
+        env: vec![],
+    });
+    let build = build_cmds(&src, &version, &commit, &version_file, https_git);
+
+    let logs = data_root.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let mut log =
+        std::fs::File::create(logs.join("update-build.log")).map_err(|e| e.to_string())?;
+    let mut line = |l: &str| {
+        let _ = writeln!(log, "{l}");
+        let _ = app.emit("update-log", l.to_string());
+    };
+
+    let swap = || -> anyhow::Result<()> {
+        let _ = app.emit("update-state", "swapping");
+        let state = app.state::<AppState>();
+        let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        let on: Vec<String> = sites.on.iter().cloned().collect();
+        sites.cfg.settings.resume_after_update = on.clone();
+        sites.cfg.save(&sites.dirs.config_file())?;
+        sites.effects.stop_all();
+        sites.on.clear();
+        drop(sites);
+        if let Err(e) = apply_swap(&swap_plan(&install_dir, &built)) {
+            // The old version stays: bring its sites back.
+            let _ = setup::start_services(app);
+            resume(app, on);
+            anyhow::bail!(e);
+        }
+        Ok(())
+    };
+    build_then_swap(&mut Runner, &build, &mut line, swap).map_err(|e| {
+        format!("the update did not finish and nothing changed: {e:#}. The build log is in logs\\update-build.log.")
+    })?;
+
+    start_new(&current)?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Turns `names` on again (after an update, or after a failed swap).
+pub fn resume(app: &AppHandle, names: Vec<String>) {
+    let state = app.state::<AppState>();
+    for name in names {
+        let r = state
+            .sites
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_on(&name, true);
+        if let Err(e) = r {
+            let _ = app.emit("site-error", e.to_string());
+        }
+    }
+}
+
+/// At start: the list saved before an update restart, cleared either way.
+pub fn take_resume_list(app: &AppHandle) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+    let list = std::mem::take(&mut sites.cfg.settings.resume_after_update);
+    if !list.is_empty() {
+        let _ = sites.cfg.save(&sites.dirs.config_file());
+    }
+    if AFTER_UPDATE.load(Ordering::SeqCst) {
+        list
+    } else {
+        vec![]
+    }
+}
+
+/// `--wait-pid <pid>`: wait (up to a minute) for the old version to exit,
+/// before the single-instance check would hand over to it.
+pub fn wait_for_pid(args: &[String]) {
+    let Some(i) = args.iter().position(|a| a == "--wait-pid") else {
+        return;
+    };
+    let Some(pid) = args.get(i + 1).and_then(|p| p.parse::<u32>().ok()) else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: the handle is checked and closed once.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(h, 60_000);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_copy_puts_the_running_exe_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("locadev.exe"), "old").unwrap();
+        std::fs::write(dir.join("locadev.previous.exe"), "older").unwrap();
+        let missing_build = dir.join("nope/locadev.exe");
+        assert!(apply_swap(&swap_plan(dir, &missing_build)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.exe")).unwrap(),
+            "old"
+        );
+    }
+
+    #[test]
+    fn good_swap_keeps_previous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("locadev.exe"), "old").unwrap();
+        let built = dir.join("built.exe");
+        std::fs::write(&built, "new").unwrap();
+        apply_swap(&swap_plan(dir, &built)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.exe")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.previous.exe")).unwrap(),
+            "old"
+        );
+    }
+}

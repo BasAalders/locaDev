@@ -47,3 +47,22 @@ export const removeSite = (name: string) => invoke<void>('remove_site', { name }
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });
+
+export interface Missing {
+	name: string;
+	winget: string;
+}
+
+export interface UpdateStatus {
+	current: string;
+	commit: string;
+	available: { version: string; notes: string } | null;
+	missing: Missing[];
+	last_check: number | null;
+	error: string | null;
+	running: boolean;
+}
+
+export const updateStatus = () => invoke<UpdateStatus>('update_status');
+export const checkUpdate = () => invoke<UpdateStatus>('check_update');
+export const installUpdate = () => invoke<void>('install_update');
