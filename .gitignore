@@ -1,0 +1,5 @@
+/target
+/.superpowers
+node_modules
+/frontend/build
+/frontend/.svelte-kit
