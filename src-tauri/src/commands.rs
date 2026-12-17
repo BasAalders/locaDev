@@ -552,6 +552,12 @@ pub async fn open_folder(app: AppHandle, name: String) -> Result<(), String> {
     .await
 }
 
+/// Mailpit's inbox in the browser, when the window can't show it.
+#[tauri::command]
+pub async fn open_mail_inbox() -> Result<(), String> {
+    crate::open::open(crate::open::MAIL_INBOX)
+}
+
 #[tauri::command]
 pub fn update_status(state: State<'_, crate::update::UpdateState>) -> crate::update::UpdateStatus {
     state.status.lock().unwrap().clone()

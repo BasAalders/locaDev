@@ -1,0 +1,371 @@
+<script lang="ts">
+	// One site: its services, its dev processes, what was not run, and live output.
+	import { onMount, tick } from 'svelte';
+	import { page } from '$app/state';
+	import { listen } from '@tauri-apps/api/event';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import CircleX from '@lucide/svelte/icons/circle-x';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
+	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Package from '@lucide/svelte/icons/package';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Alert from 'family-ui/ui/Alert.svelte';
+	import Badge from 'family-ui/ui/Badge.svelte';
+	import Button from 'family-ui/ui/Button.svelte';
+	import EmptyState from 'family-ui/ui/EmptyState.svelte';
+	import Skeleton from 'family-ui/ui/Skeleton.svelte';
+	import { toast } from 'family-ui/stores/toast';
+	import {
+		installDeps,
+		openFolder,
+		openSite,
+		setSiteOn,
+		siteDetails,
+		siteOutput,
+		type InstallWhich,
+		type SiteDetails
+	} from '$lib/api';
+	import { appendCapped, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
+	import { errorMessage } from '$lib/sites/sites';
+
+	const name = $derived(page.url.searchParams.get('name') ?? '');
+
+	let d = $state<SiteDetails | null>(null);
+	let error = $state<string | null>(null);
+	let switching = $state(false);
+	let installing = $state<InstallWhich | null>(null);
+
+	let tab = $state('All');
+	let lines = $state<string[]>([]);
+	// Where each output file was read up to, per tab id.
+	let offsets: Record<string, number> = {};
+	let outputEl = $state<HTMLPreElement | null>(null);
+
+	const tabList = $derived(d ? tabs(d) : []);
+	/** Output is read while there is something to read. */
+	const live = $derived(!!d && (d.on || !!d.install?.running || tab === 'Install'));
+
+	async function load() {
+		if (!name) {
+			error = 'No site was chosen. Go back to Sites and pick one.';
+			return;
+		}
+		try {
+			d = await siteDetails(name);
+			error = null;
+			if (!tabList.includes(tab)) selectTab('All');
+		} catch (e) {
+			error = errorMessage(e);
+		}
+	}
+
+	function selectTab(t: string) {
+		tab = t;
+		lines = [];
+		offsets = {};
+		void readOutput();
+	}
+
+	/** Is the output scrolled to (near) the bottom? Then it follows new lines. */
+	function atBottom(): boolean {
+		const el = outputEl;
+		return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+	}
+
+	let reading = false;
+	async function readOutput() {
+		if (!d || reading) return;
+		reading = true;
+		const want = tab;
+		try {
+			const ids = want === 'All' ? d.procs.map((p) => p.name) : [tabId(want)];
+			const chunks: { name: string; text: string }[] = [];
+			for (const id of ids) {
+				const c = await siteOutput(name, id, offsets[id] ?? 0);
+				offsets[id] = c.offset;
+				chunks.push({ name: id, text: c.text });
+			}
+			if (want !== tab) return; // The tab changed while reading.
+			const follow = atBottom();
+			const added = want === 'All' ? mergeAll(chunks).join('\n') + '\n' : chunks[0]?.text ?? '';
+			lines = appendCapped(lines, added.trim() ? added : '');
+			if (follow) {
+				await tick();
+				outputEl?.scrollTo({ top: outputEl.scrollHeight });
+			}
+		} catch {
+			// The next round tries again; the details call shows real problems.
+		} finally {
+			reading = false;
+		}
+	}
+
+	async function toggle(on: boolean) {
+		if (!d) return;
+		switching = true;
+		try {
+			await setSiteOn(d.name, on);
+		} catch (e) {
+			toast('bad', `${d.name} could not be turned ${on ? 'on' : 'off'}`, errorMessage(e));
+		}
+		switching = false;
+		await load();
+		selectTab(tab);
+	}
+
+	async function install(which: InstallWhich) {
+		if (!d) return;
+		installing = which;
+		try {
+			await installDeps(d.name, which);
+			await load();
+			selectTab('Install');
+		} catch (e) {
+			toast('bad', 'The install did not start', errorMessage(e));
+		}
+		installing = null;
+	}
+
+	async function act(f: () => Promise<void>, what: string) {
+		try {
+			await f();
+		} catch (e) {
+			toast('bad', what, errorMessage(e));
+		}
+	}
+
+	onMount(() => {
+		void load().then(() => readOutput());
+		// Polling only while this page is open (and only while the site is on
+		// or an install runs): nothing costs anything when it is closed.
+		const detailsTimer = setInterval(() => {
+			if (live) void load();
+		}, 2000);
+		const outputTimer = setInterval(() => {
+			if (live) void readOutput();
+		}, 1000);
+		const stops: Array<() => void> = [];
+		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
+		void listen<{ name: string; which: InstallWhich; ok: boolean }>('site-install-done', (e) => {
+			if (e.payload.name !== name) return;
+			const what = e.payload.which === 'composer' ? 'composer install' : 'npm install';
+			if (e.payload.ok) toast('ok', `${what} finished`, 'Turn the site off and on to start what was missing.');
+			else toast('bad', `${what} failed`, 'Its output is in the Install tab.');
+			void load().then(() => readOutput());
+		}).then((u) => stops.push(u));
+		return () => {
+			clearInterval(detailsTimer);
+			clearInterval(outputTimer);
+			stops.forEach((s) => s());
+		};
+	});
+</script>
+
+<div class="page">
+	<div class="page-head">
+		<div>
+			<a class="back" href="/"><ArrowLeft size={14} /> Sites</a>
+			<h1>{d?.name ?? name}</h1>
+			{#if d}
+				<p class="meta">
+					<span class="mono">{d.url}</span>
+					<span class="mono" title={d.path}>{d.path}</span>
+					<span>PHP {d.php}</span>
+				</p>
+			{/if}
+		</div>
+		{#if d}
+			<div class="row">
+				<label class="switch-label">
+					<input
+						type="checkbox"
+						class="switch"
+						role="switch"
+						checked={d.on}
+						disabled={switching}
+						onchange={(e) => toggle(e.currentTarget.checked)}
+					/>
+					{switching ? 'Working…' : d.on ? 'On' : 'Off'}
+				</label>
+				<Button variant="secondary" icon={ExternalLink} onclick={() => act(() => openSite(name), "The site didn't open")}>Open</Button>
+				<Button variant="ghost" icon={FolderOpen} onclick={() => act(() => openFolder(name), "The folder didn't open")}>Folder</Button>
+			</div>
+		{/if}
+	</div>
+
+	{#if error && !d}
+		<div class="card">
+			<EmptyState icon={CircleX} tone="danger" title="The site's details didn't load">
+				{error}
+				{#snippet actions()}
+					<Button size="sm" icon={RefreshCw} onclick={load}>Try again</Button>
+				{/snippet}
+			</EmptyState>
+		</div>
+	{:else if !d}
+		<div class="card">
+			<div class="card-body stack-14" aria-label="Loading the site">
+				<Skeleton height="20px" /><Skeleton height="20px" /><Skeleton height="160px" />
+			</div>
+		</div>
+	{:else}
+		{#if d.missing_vendor || d.missing_node_modules}
+			<Alert tone="warning" title="This project is missing its packages">
+				{#if d.missing_vendor}
+					<div class="missing">
+						<span><code>vendor</code> is missing, so PHP can't run the queue or the site.</span>
+						<Button size="sm" icon={Package} loading={installing === 'composer'} disabled={!!d.install?.running} onclick={() => install('composer')}>Install with Composer</Button>
+					</div>
+				{/if}
+				{#if d.missing_node_modules}
+					<div class="missing">
+						<span><code>node_modules</code> is missing, so Vite can't start.</span>
+						<Button size="sm" icon={Package} loading={installing === 'npm'} disabled={!!d.install?.running} onclick={() => install('npm')}>Install with npm</Button>
+					</div>
+				{/if}
+			</Alert>
+		{/if}
+
+		{#if d.start_errors.length}
+			<Alert tone="danger" title="Some processes did not start">
+				{#each d.start_errors as e (e)}<p>{e}</p>{/each}
+			</Alert>
+		{/if}
+
+		<div class="card">
+			<div class="card-body">
+				<dl class="fi-kv">
+					<dt>Services</dt>
+					<dd class="chips">
+						{#if !d.env_found}
+							<span class="muted">.env is missing: no services are started.</span>
+						{:else if d.services.length === 0}
+							<span class="muted">None needed</span>
+						{:else}
+							{#each d.services as s (s.label)}
+								<Badge tone={s.running ? 'ok' : 'neutral'} dot>{s.label} {s.running ? 'running' : 'stopped'}</Badge>
+							{/each}
+						{/if}
+					</dd>
+					<dt>Processes</dt>
+					<dd class="chips">
+						{#if d.procs.length === 0}
+							<span class="muted">Nothing to run besides the web server.</span>
+						{:else}
+							{#each d.procs as p (p.name)}
+								<Badge tone={p.state === 'running' ? 'ok' : p.state === 'crashed' ? 'bad' : 'neutral'} dot>{p.name} {stateWord(p).toLowerCase()}</Badge>
+							{/each}
+						{/if}
+					</dd>
+					{#if d.skipped.length}
+						<dt>Not run</dt>
+						<dd>
+							<ul class="plain">
+								{#each d.skipped as s (s)}<li>{s}</li>{/each}
+							</ul>
+						</dd>
+					{/if}
+				</dl>
+				{#each d.procs.filter((p) => p.state === 'crashed' && p.last_lines.length) as p (p.name)}
+					<div class="crash">
+						<p><b>{p.name}</b> stopped. Its last lines:</p>
+						<pre class="out small">{p.last_lines.join('\n')}</pre>
+					</div>
+				{/each}
+			</div>
+		</div>
+
+		<div class="card">
+			<div class="card-head output-head">
+				<div class="seg" role="group" aria-label="Output">
+					{#each tabList as t (t)}
+						<button type="button" aria-pressed={tab === t} onclick={() => selectTab(t)}>{t}</button>
+					{/each}
+				</div>
+			</div>
+			<div class="card-body">
+				{#if !d.on && tab !== 'Install' && !d.install?.running}
+					<p class="muted off">{d.name} is off. Turn it on to see its output.</p>
+				{:else if lines.length === 0}
+					<p class="muted off">No output yet.</p>
+				{:else}
+					<pre class="out" bind:this={outputEl} aria-live="off">{lines.join('\n')}</pre>
+				{/if}
+			</div>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.back {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: var(--text-sm);
+		color: var(--text-muted);
+		text-decoration: none;
+	}
+	.back:hover,
+	.back:focus-visible {
+		color: var(--text);
+	}
+	.meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 16px;
+	}
+	.mono {
+		font-family: var(--font-mono);
+		font-size: var(--text-xs);
+	}
+	.switch-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-size: var(--text-sm);
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.missing {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 6px;
+	}
+	.plain {
+		margin: 0;
+		padding-left: 18px;
+	}
+	.crash {
+		margin-top: 14px;
+	}
+	.output-head {
+		padding-bottom: 0;
+	}
+	.out {
+		margin: 0;
+		max-height: 420px;
+		overflow: auto;
+		padding: 10px 12px;
+		background: var(--bg-subtle);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-md);
+		font-family: var(--font-mono);
+		font-size: var(--text-xs);
+		line-height: 1.5;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.out.small {
+		max-height: 160px;
+	}
+	.off {
+		padding: 24px 0;
+		text-align: center;
+	}
+</style>

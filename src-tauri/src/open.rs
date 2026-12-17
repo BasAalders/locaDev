@@ -18,11 +18,15 @@ pub fn open_command(target: &str) -> Command {
     cmd
 }
 
-/// Only an https URL, a drive path (`C:\…`) or a share (`\\server\…`):
-/// nothing explorer.exe could take as a switch.
+/// Mailpit's inbox: the one plain-http address that may be opened.
+pub const MAIL_INBOX: &str = "http://127.0.0.1:8025";
+
+/// Only an https URL, a drive path (`C:\…`), a share (`\\server\…`) or the
+/// mail inbox: nothing explorer.exe could take as a switch.
 fn allowed(target: &str) -> bool {
     let b = target.as_bytes();
-    target.starts_with("https://")
+    target == MAIL_INBOX
+        || target.starts_with("https://")
         || target.starts_with("\\\\")
         || (b.len() >= 3
             && b[0].is_ascii_alphabetic()
@@ -71,5 +75,14 @@ mod tests {
         assert!(allowed("C:\\Users\\me\\shop"));
         assert!(allowed("D:/work/shop"));
         assert!(allowed("\\\\nas\\sites\\shop"));
+    }
+
+    #[test]
+    fn the_mail_inbox_is_the_one_http_target() {
+        assert!(allowed(MAIL_INBOX));
+        assert_eq!(MAIL_INBOX, "http://127.0.0.1:8025");
+        assert!(!allowed("http://127.0.0.1:8025/../x"));
+        assert!(!allowed("http://127.0.0.1:80"));
+        assert!(!allowed("http://127.0.0.1:8025.evil"));
     }
 }

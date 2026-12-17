@@ -11,4 +11,12 @@ describe('nav', () => {
 		expect(isCurrent('/settings', '/settingsx')).toBe(false);
 		expect(pageTitle('/settings')).toBe('Settings');
 	});
+	it('Mail sits between Sites and Settings; site details count as Sites', async () => {
+		const { NAV } = await import('../../src/lib/nav');
+		expect(NAV.map((n) => n.label)).toEqual(['Sites', 'Mail', 'Settings']);
+		expect(pageTitle('/site')).toBe('Sites');
+		expect(isCurrent('/', '/site')).toBe(true);
+		expect(isCurrent('/', '/sites-x')).toBe(false);
+		expect(pageTitle('/mail')).toBe('Mail');
+	});
 });

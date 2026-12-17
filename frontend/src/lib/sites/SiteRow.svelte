@@ -2,6 +2,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Badge from 'family-ui/ui/Badge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
 	import type { SiteView } from '$lib/api';
 	import { switchLabel } from './sites';
@@ -32,7 +33,10 @@
 		/>
 	</td>
 	<td>
-		<div class="site-name">{site.name}</div>
+		<div class="site-name">
+			<a href="/site?name={encodeURIComponent(site.name)}" title="Details, processes and output of {site.name}">{site.name}</a>
+			{#each site.services as s (s)}<Badge tone="neutral">{s}</Badge>{/each}
+		</div>
 		<!-- An off site opens its off page, which has a Turn on button. -->
 		<button type="button" class="link-btn mono" onclick={onopen}>{site.url}</button>
 	</td>
@@ -54,6 +58,18 @@
 	}
 	.site-name {
 		font-weight: var(--weight-semibold);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+	.site-name a {
+		color: inherit;
+		text-decoration: none;
+	}
+	.site-name a:hover,
+	.site-name a:focus-visible {
+		text-decoration: underline;
 	}
 	.mono {
 		font-family: var(--font-mono);

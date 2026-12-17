@@ -134,6 +134,7 @@ pub fn run() {
             commands::site_details,
             commands::site_output,
             commands::install_deps,
+            commands::open_mail_inbox,
             commands::add_site,
             commands::add_sites,
             commands::remove_site,

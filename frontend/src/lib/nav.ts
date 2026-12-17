@@ -1,4 +1,5 @@
 import Globe from '@lucide/svelte/icons/globe';
+import Mail from '@lucide/svelte/icons/mail';
 import Settings from '@lucide/svelte/icons/settings';
 import type { Component } from 'svelte';
 
@@ -10,13 +11,15 @@ export interface NavItem {
 
 export const NAV: readonly NavItem[] = [
 	{ label: 'Sites', href: '/', icon: Globe },
+	{ label: 'Mail', href: '/mail', icon: Mail },
 	{ label: 'Settings', href: '/settings', icon: Settings }
 ];
 
-/** `/` only matches itself; other items match their sub-pages too. */
+/** `/` matches itself and a site's details (`/site`); other items match their sub-pages too. */
 export function isCurrent(href: string, path: string): boolean {
 	const p = path.replace(/\/$/, '') || '/';
-	return href === '/' ? p === '/' : p === href || p.startsWith(href + '/');
+	if (href === '/') return p === '/' || p === '/site';
+	return p === href || p.startsWith(href + '/');
 }
 
 export function pageTitle(path: string): string {
