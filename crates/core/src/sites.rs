@@ -68,6 +68,8 @@ pub struct Sites<E: Effects> {
     pub needs: BTreeMap<String, BTreeSet<Service>>,
     /// Per site, the dev processes that could not start at the last turn-on.
     pub dev_errors: BTreeMap<String, Vec<String>>,
+    /// Services kept running for work that is not a site (New Laravel site).
+    pub held: BTreeSet<Service>,
     pub effects: E,
 }
 
@@ -82,6 +84,7 @@ impl<E: Effects> Sites<E> {
             on: BTreeSet::new(),
             needs: BTreeMap::new(),
             dev_errors: BTreeMap::new(),
+            held: BTreeSet::new(),
             effects,
         };
         std::fs::create_dir_all(sites.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
@@ -115,6 +118,42 @@ impl<E: Effects> Sites<E> {
         let (cert, key) = self.cert_files(name);
         for f in [self.vhost_file(name), self.off_page_file(name), cert, key] {
             let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// What should run for these on sites, plus the held services.
+    fn desired(
+        &self,
+        on: &BTreeSet<String>,
+        needs: &BTreeMap<String, BTreeSet<Service>>,
+    ) -> plan::Desired {
+        let mut d = plan::desired(&self.cfg, on, needs);
+        d.services.extend(self.held.iter().copied());
+        d
+    }
+
+    /// Keeps `s` running (starting it if needed) until `release`, whatever
+    /// sites turn on or off meanwhile.
+    pub fn hold(&mut self, s: Service) -> Result<(), String> {
+        if self.held.contains(&s) {
+            return Ok(());
+        }
+        if !self.desired(&self.on, &self.needs).services.contains(&s) {
+            self.effects
+                .start_service(s)
+                .map_err(|e| format!("{} did not start: {e}", s.label()))?;
+        }
+        self.held.insert(s);
+        Ok(())
+    }
+
+    /// Lets go of a held service: it stops unless a site that is on needs it.
+    pub fn release(&mut self, s: Service) {
+        if !self.held.remove(&s) {
+            return;
+        }
+        if !self.desired(&self.on, &self.needs).services.contains(&s) {
+            let _ = self.effects.stop_service(s);
         }
     }
 
@@ -152,7 +191,8 @@ impl<E: Effects> Sites<E> {
     /// Adds `folder` as an off site. `wanted` is the name the owner typed after
     /// a clash. Any failure, a declined UAC prompt included, leaves nothing behind.
     pub fn add(&mut self, folder: &Path, wanted: Option<&str>) -> Result<Site, SiteError> {
-        let site = self.prepare(folder, wanted, &[])?;
+        let php = self.cfg.settings.default_php.clone();
+        let site = self.prepare(folder, wanted, &[], &php)?;
         self.commit(std::slice::from_ref(&site))
             .map_err(SiteError::Other)?;
         Ok(site)
@@ -161,12 +201,21 @@ impl<E: Effects> Sites<E> {
     /// Adds several folders (dropped together) with one hosts change, so one
     /// Windows prompt. Results are in the folders' order. A folder whose name
     /// is taken or unusable is skipped with its error; the rest go ahead.
+    /// Adds a site New Laravel site made, as an off site with its own PHP.
+    pub fn add_new(&mut self, folder: &Path, name: &str, php: &str) -> Result<Site, SiteError> {
+        let site = self.prepare(folder, Some(name), &[], php)?;
+        self.commit(std::slice::from_ref(&site))
+            .map_err(SiteError::Other)?;
+        Ok(site)
+    }
+
     pub fn add_many(&mut self, folders: &[PathBuf]) -> Vec<Result<String, SiteError>> {
         let mut ready: Vec<Site> = Vec::new();
         let mut results: Vec<Result<String, SiteError>> = Vec::new();
+        let php = self.cfg.settings.default_php.clone();
         for folder in folders {
             let taken: Vec<String> = ready.iter().map(|s| s.name.clone()).collect();
-            match self.prepare(folder, None, &taken) {
+            match self.prepare(folder, None, &taken, &php) {
                 Ok(site) => {
                     results.push(Ok(site.name.clone()));
                     ready.push(site);
@@ -192,6 +241,7 @@ impl<E: Effects> Sites<E> {
         folder: &Path,
         wanted: Option<&str>,
         also_taken: &[String],
+        php: &str,
     ) -> Result<Site, SiteError> {
         if !folder.is_dir() {
             return Err(SiteError::Other(format!(
@@ -220,11 +270,7 @@ impl<E: Effects> Sites<E> {
         if also_taken.contains(&name) {
             return Err(SiteError::Name(NameError::Taken(name)));
         }
-        let site = Site::new(
-            name.clone(),
-            folder.to_path_buf(),
-            self.cfg.settings.default_php.clone(),
-        );
+        let site = Site::new(name.clone(), folder.to_path_buf(), php.to_string());
         let (cert, key) = self.cert_files(&name);
         let checked = self
             .effects
@@ -351,8 +397,8 @@ impl<E: Effects> Sites<E> {
         after_on.insert(site.name.clone());
         let mut after_needs = self.needs.clone();
         after_needs.insert(site.name.clone(), info.needs.services.clone());
-        let before = plan::desired(&self.cfg, &self.on, &self.needs);
-        let after = plan::desired(&self.cfg, &after_on, &after_needs);
+        let before = self.desired(&self.on, &self.needs);
+        let after = self.desired(&after_on, &after_needs);
         let (pools, _) = plan::pool_changes(&before, &after);
         let (services, _) = plan::service_changes(&before, &after);
 
@@ -410,11 +456,11 @@ impl<E: Effects> Sites<E> {
             return Err(SiteError::Other(format!("nginx did not reload: {e}")));
         }
         self.effects.stop_dev(&site.name);
-        let before = plan::desired(&self.cfg, &self.on, &self.needs);
+        let before = self.desired(&self.on, &self.needs);
         self.on.remove(&site.name);
         self.needs.remove(&site.name);
         self.dev_errors.remove(&site.name);
-        let after = plan::desired(&self.cfg, &self.on, &self.needs);
+        let after = self.desired(&self.on, &self.needs);
         let (_, pools) = plan::pool_changes(&before, &after);
         let (_, services) = plan::service_changes(&before, &after);
         for v in &pools {
@@ -537,6 +583,75 @@ mod tests {
     fn after_test(calls: &[String]) -> Vec<&str> {
         let i = calls.iter().position(|c| c == "nginx -t").unwrap();
         calls[i + 1..].iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_held_service_survives_the_last_site_turning_off() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("a"),
+            Some("DB_CONNECTION=mysql\nDB_DATABASE=a\n"),
+        );
+        t.sites.add(&t.projects.join("a"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.hold(Service::MariaDb).unwrap();
+        assert_eq!(t.sites.effects.calls, ["start mariadb"]);
+        t.sites.set_on("a", true).unwrap();
+        t.sites.set_on("a", false).unwrap();
+        let starts = t
+            .sites
+            .effects
+            .calls
+            .iter()
+            .filter(|c| *c == "start mariadb")
+            .count();
+        assert_eq!(starts, 1, "{:?}", t.sites.effects.calls);
+        assert!(!t.sites.effects.calls.contains(&"stop mariadb".to_string()));
+        t.sites.release(Service::MariaDb);
+        assert_eq!(t.sites.effects.calls.last().unwrap(), "stop mariadb");
+    }
+
+    #[test]
+    fn releasing_keeps_a_service_an_on_site_needs() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("a"),
+            Some("DB_CONNECTION=mysql\nDB_DATABASE=a\n"),
+        );
+        t.sites.add(&t.projects.join("a"), None).unwrap();
+        t.sites.set_on("a", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.hold(Service::MariaDb).unwrap();
+        t.sites.release(Service::MariaDb);
+        assert!(
+            t.sites.effects.calls.is_empty(),
+            "{:?}",
+            t.sites.effects.calls
+        );
+    }
+
+    #[test]
+    fn a_hold_that_cannot_start_is_not_kept() {
+        let mut t = setup();
+        t.sites.effects.fail_service = Some(Service::MariaDb);
+        assert!(t.sites.hold(Service::MariaDb).is_err());
+        t.sites.effects.fail_service = None;
+        t.sites.effects.calls.clear();
+        t.sites.release(Service::MariaDb);
+        assert!(t.sites.effects.calls.is_empty());
+    }
+
+    #[test]
+    fn add_new_uses_the_chosen_php() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        let site = t
+            .sites
+            .add_new(&t.projects.join("shop"), "shop", "8.3")
+            .unwrap();
+        assert_eq!(site.php, "8.3");
+        assert_eq!(t.sites.cfg.site("shop").unwrap().php, "8.3");
+        assert!(!t.sites.on.contains("shop"));
     }
 
     #[test]

@@ -4,6 +4,8 @@
 use crate::config::Config;
 use crate::devscript::Program;
 use crate::names::unique_name;
+use crate::services::DbNeed;
+use crate::spawn::RunError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -424,6 +426,148 @@ fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// What the run needs from the app: running commands, MariaDB, the site list.
+pub trait NewSiteEffects {
+    fn step(&mut self, step: Step, state: StepState);
+    fn run(&mut self, step: Step, cmd: &Cmd) -> Result<(), RunError>;
+    /// A line in the step's log.
+    fn note(&mut self, step: Step, text: &str);
+    fn hold_mariadb(&mut self) -> Result<(), String>;
+    fn release_mariadb(&mut self);
+    fn ensure_database(&mut self, db: &DbNeed) -> Result<(), String>;
+    fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String>;
+}
+
+/// Runs every step in order; stops at the first that fails or is cancelled.
+pub fn run(
+    o: &NewSiteOptions,
+    t: &Target,
+    projects_dir: &Path,
+    fx: &mut impl NewSiteEffects,
+) -> Result<(), (Step, RunError)> {
+    let mut held = false;
+    let mut result = Ok(());
+    for step in steps(o) {
+        fx.step(step, StepState::Running);
+        match do_step(o, t, projects_dir, fx, step, &mut held) {
+            Ok(()) => fx.step(step, StepState::Done),
+            Err(e) => {
+                let state = match e {
+                    RunError::Cancelled => StepState::Cancelled,
+                    RunError::Failed(_) => StepState::Failed,
+                };
+                fx.step(step, state);
+                result = Err((step, e));
+                break;
+            }
+        }
+    }
+    if held {
+        fx.release_mariadb();
+    }
+    result
+}
+
+/// A failure that is not a command's: said in the step's log too.
+fn fail(fx: &mut impl NewSiteEffects, step: Step, text: String) -> RunError {
+    fx.note(step, &text);
+    RunError::Failed(text)
+}
+
+fn run_all(fx: &mut impl NewSiteEffects, step: Step, cmds: &[Cmd]) -> Result<(), RunError> {
+    cmds.iter().try_for_each(|c| fx.run(step, c))
+}
+
+fn do_step(
+    o: &NewSiteOptions,
+    t: &Target,
+    projects_dir: &Path,
+    fx: &mut impl NewSiteEffects,
+    step: Step,
+    held: &mut bool,
+) -> Result<(), RunError> {
+    let folder = &t.folder;
+    match step {
+        Step::Create => {
+            if folder.exists() {
+                return Err(fail(
+                    fx,
+                    step,
+                    format!("{} already exists", folder.display()),
+                ));
+            }
+            std::fs::create_dir_all(projects_dir).map_err(|e| {
+                fail(
+                    fx,
+                    step,
+                    format!("cannot make {}: {e}", projects_dir.display()),
+                )
+            })?;
+            run_all(fx, step, &create_cmds(o, t, projects_dir))?;
+            if o.kit != Kit::None {
+                let json = std::fs::read_to_string(folder.join("composer.json"))
+                    .map_err(|e| fail(fx, step, format!("cannot read composer.json: {e}")))?;
+                let hooks = hook_cmds(&json, folder).map_err(|e| fail(fx, step, e))?;
+                run_all(fx, step, &hooks)?;
+                workflow_php(folder, &o.php).map_err(|e| {
+                    fail(fx, step, format!("cannot set the tests' PHP version: {e}"))
+                })?;
+            }
+            Ok(())
+        }
+        Step::Tests => {
+            run_all(fx, step, &pest_cmds(folder))?;
+            if o.kit != Kit::None {
+                kit_test_edits(folder)
+                    .map_err(|e| fail(fx, step, format!("cannot switch the tests to Pest: {e}")))?;
+            }
+            if folder.join("vendor/bin/pint").is_file() {
+                fx.run(step, &pint_cmd(folder))?;
+            }
+            Ok(())
+        }
+        Step::Scout => run_all(fx, step, &scout_cmds(folder)),
+        Step::Database => {
+            let env_file = folder.join(".env");
+            let text = std::fs::read_to_string(&env_file)
+                .map_err(|_| fail(fx, step, ".env was not made by the Create step".into()))?;
+            std::fs::write(
+                &env_file,
+                crate::envfile::set_keys(&text, &env_values(t, o.scout)),
+            )
+            .map_err(|e| fail(fx, step, format!("cannot write .env: {e}")))?;
+            fx.hold_mariadb().map_err(|e| fail(fx, step, e))?;
+            *held = true;
+            let db = DbNeed {
+                database: t.database.clone(),
+                user: "root".into(),
+                password: String::new(),
+            };
+            fx.ensure_database(&db).map_err(|e| {
+                fail(
+                    fx,
+                    step,
+                    format!("the database {} could not be made: {e}", db.database),
+                )
+            })
+        }
+        Step::NpmInstall | Step::Build | Step::Migrate => {
+            run_all(fx, step, &node_cmds(step, folder))
+        }
+        Step::AddSite => fx.add_site(t, &o.php).map_err(|e| fail(fx, step, e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,6 +600,252 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[derive(Default)]
+    struct FakeNewSite {
+        calls: Vec<String>,
+        states: Vec<(Step, StepState)>,
+        /// A command whose words are exactly this fails; one containing
+        /// `cancel_on` is cancelled.
+        fail_on: Option<&'static str>,
+        cancel_on: Option<&'static str>,
+        add_error: Option<String>,
+        /// Written into the folder when create-project runs.
+        composer_json: String,
+    }
+
+    impl NewSiteEffects for FakeNewSite {
+        fn step(&mut self, step: Step, state: StepState) {
+            self.states.push((step, state));
+        }
+        fn run(&mut self, step: Step, cmd: &Cmd) -> Result<(), RunError> {
+            let words = cmd.args.join(" ");
+            self.calls.push(format!("run {} {words}", step.id()));
+            if self.cancel_on.is_some_and(|w| words.contains(w)) {
+                return Err(RunError::Cancelled);
+            }
+            if self.fail_on.is_some_and(|w| words == w) {
+                return Err(RunError::Failed("stopped with exit code: 1".into()));
+            }
+            if cmd.args[0] == "create-project" {
+                let folder = Path::new(&cmd.args[2]);
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join("composer.json"), &self.composer_json).unwrap();
+                std::fs::write(
+                    folder.join(".env"),
+                    "APP_URL=http://localhost\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n",
+                )
+                .unwrap();
+            }
+            Ok(())
+        }
+        fn note(&mut self, step: Step, text: &str) {
+            self.calls.push(format!("note {} {text}", step.id()));
+        }
+        fn hold_mariadb(&mut self) -> Result<(), String> {
+            self.calls.push("hold".into());
+            Ok(())
+        }
+        fn release_mariadb(&mut self) {
+            self.calls.push("release".into());
+        }
+        fn ensure_database(&mut self, db: &DbNeed) -> Result<(), String> {
+            self.calls
+                .push(format!("db {}:{}:{}", db.database, db.user, db.password));
+            Ok(())
+        }
+        fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String> {
+            self.calls.push(format!("add {} {php}", t.name));
+            match &self.add_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    const HOOKED: &str = r#"{"extra":{"laravel":{"installer":{"post-create-project":["@php artisan install:features --ansi"]}}}}"#;
+
+    fn run_target(dir: &Path) -> Target {
+        Target {
+            name: "shop".into(),
+            url: "https://shop.bas".into(),
+            folder: dir.join("Sites").join("shop"),
+            database: "shop".into(),
+        }
+    }
+
+    fn count(calls: &[String], what: &str) -> usize {
+        calls.iter().filter(|c| *c == what).count()
+    }
+
+    #[test]
+    fn a_full_run_goes_through_every_step_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let o = NewSiteOptions {
+            php: "8.3".into(),
+            ..opts(Kit::React, Tests::Pest, true)
+        };
+        let mut fx = FakeNewSite {
+            composer_json: HOOKED.into(),
+            ..Default::default()
+        };
+        run(&o, &t, &dir.path().join("Sites"), &mut fx).unwrap();
+        let mut want = Vec::new();
+        for step in steps(&o) {
+            want.push((step, StepState::Running));
+            want.push((step, StepState::Done));
+        }
+        assert_eq!(fx.states, want);
+        assert!(
+            fx.calls
+                .contains(&"run create artisan install:features --ansi".to_string())
+        );
+        assert!(fx.calls.contains(&"db shop:root:".to_string()));
+        assert!(fx.calls.contains(&"add shop 8.3".to_string()));
+        assert_eq!(count(&fx.calls, "hold"), 1);
+        assert_eq!(count(&fx.calls, "release"), 1);
+        let hold = fx.calls.iter().position(|c| c == "hold").unwrap();
+        let migrate = fx
+            .calls
+            .iter()
+            .position(|c| c.starts_with("run migrate"))
+            .unwrap();
+        let release = fx.calls.iter().position(|c| c == "release").unwrap();
+        assert!(hold < migrate && migrate < release);
+        let env = std::fs::read_to_string(t.folder.join(".env")).unwrap();
+        assert!(env.contains("DB_CONNECTION=mysql\n"), "{env}");
+        assert!(env.contains("DB_HOST=127.0.0.1\n"), "{env}");
+        assert!(env.contains("APP_URL=https://shop.bas\n"), "{env}");
+        assert!(env.contains("SCOUT_DRIVER=meilisearch\n"), "{env}");
+    }
+
+    #[test]
+    fn a_failed_step_stops_the_run_and_lets_mariadb_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let o = opts(Kit::None, Tests::Phpunit, false);
+        let mut fx = FakeNewSite {
+            fail_on: Some("install"),
+            composer_json: "{}".into(),
+            ..Default::default()
+        };
+        let r = run(&o, &t, &dir.path().join("Sites"), &mut fx);
+        assert!(
+            matches!(r, Err((Step::NpmInstall, RunError::Failed(_)))),
+            "{r:?}"
+        );
+        assert_eq!(
+            fx.states.last().unwrap(),
+            &(Step::NpmInstall, StepState::Failed)
+        );
+        for later in [Step::Build, Step::Migrate, Step::AddSite] {
+            assert!(!fx.states.iter().any(|(s, _)| *s == later));
+        }
+        assert_eq!(count(&fx.calls, "release"), 1);
+        assert!(t.folder.is_dir(), "the folder is kept");
+    }
+
+    #[test]
+    fn cancel_marks_the_step_and_runs_nothing_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let mut fx = FakeNewSite {
+            cancel_on: Some("create-project"),
+            ..Default::default()
+        };
+        let r = run(
+            &opts(Kit::None, Tests::Pest, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        assert_eq!(r, Err((Step::Create, RunError::Cancelled)));
+        assert_eq!(
+            fx.states,
+            [
+                (Step::Create, StepState::Running),
+                (Step::Create, StepState::Cancelled)
+            ]
+        );
+        assert_eq!(fx.calls.iter().filter(|c| c.starts_with("run ")).count(), 1);
+        assert_eq!(count(&fx.calls, "hold"), 0);
+        assert_eq!(count(&fx.calls, "release"), 0);
+    }
+
+    #[test]
+    fn a_declined_add_fails_only_the_last_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let msg = "shop.bas was not added: Windows asked for permission to change the hosts file and it was not given.";
+        let mut fx = FakeNewSite {
+            add_error: Some(msg.into()),
+            composer_json: "{}".into(),
+            ..Default::default()
+        };
+        let r = run(
+            &opts(Kit::None, Tests::Phpunit, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        assert_eq!(r, Err((Step::AddSite, RunError::Failed(msg.into()))));
+        let failed: Vec<_> = fx
+            .states
+            .iter()
+            .filter(|(_, st)| *st == StepState::Failed)
+            .collect();
+        assert_eq!(failed, [&(Step::AddSite, StepState::Failed)]);
+        assert_eq!(count(&fx.calls, "release"), 1);
+    }
+
+    #[test]
+    fn a_folder_that_appeared_meanwhile_is_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        std::fs::create_dir_all(&t.folder).unwrap();
+        std::fs::write(t.folder.join("mine.txt"), "keep").unwrap();
+        let mut fx = FakeNewSite::default();
+        let r = run(
+            &opts(Kit::None, Tests::Phpunit, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        assert!(matches!(r, Err((Step::Create, RunError::Failed(_)))));
+        assert!(!fx.calls.iter().any(|c| c.starts_with("run ")));
+        assert_eq!(
+            std::fs::read_to_string(t.folder.join("mine.txt")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn a_kit_hook_locadev_will_not_run_fails_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let mut fx = FakeNewSite {
+            composer_json:
+                r#"{"extra":{"laravel":{"installer":{"post-create-project":["bash x.sh"]}}}}"#
+                    .into(),
+            ..Default::default()
+        };
+        let r = run(
+            &opts(Kit::Vue, Tests::Phpunit, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        match r {
+            Err((Step::Create, RunError::Failed(m))) => assert!(m.contains("bash x.sh"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            fx.calls
+                .iter()
+                .any(|c| c.starts_with("note create") && c.contains("bash x.sh"))
+        );
     }
 
     #[test]
