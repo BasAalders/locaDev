@@ -148,13 +148,24 @@ fn pinned(id: &str) -> ToolSpec {
         .expect("pinned tool")
 }
 
-/// Starts nginx with every site off (after a port check).
+/// Starts nginx with every site off (after a port check), then Mailpit.
+/// Mailpit not starting is a warning, not an error: sites work without it.
 pub fn start_services(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    if sites.effects.nginx_running() {
-        return Ok(());
+    if !sites.effects.nginx_running() {
+        start_nginx(&mut sites)?;
     }
+    if let Err(e) = sites.effects.start_mailpit() {
+        drop(sites);
+        crate::warn(app, format!("Mail catching is off: {e}"));
+    }
+    Ok(())
+}
+
+fn start_nginx(
+    sites: &mut locadev_core::sites::Sites<crate::effects::RealEffects>,
+) -> Result<(), String> {
     let busy = check_ports(&WEB_PORTS);
     if !busy.is_empty() {
         let list: Vec<String> = busy.iter().map(u16::to_string).collect();

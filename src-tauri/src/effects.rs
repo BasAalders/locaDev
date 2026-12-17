@@ -5,14 +5,22 @@ use crate::certs;
 use crate::sys::elevate;
 use locadev_core::config::Site;
 use locadev_core::devscript::DevProc;
+use locadev_core::devscript::{dev_proc_name, dev_spec};
 use locadev_core::paths::DataDirs;
 use locadev_core::php::{self, WORKERS};
-use locadev_core::services::{DbNeed, Service};
+use locadev_core::ports::check_ports;
+use locadev_core::services::{
+    self, DbNeed, Service, busy_message, ensure_db_sql, mariadb_data_ready, mariadb_install,
+    proc_name,
+};
 use locadev_core::sites::{Effects, HostsSync};
 use locadev_core::spawn::{StdSpawner, quiet};
 use locadev_core::supervisor::{ProcSpec, ProcSpecStop, ProcState, Supervisor};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 pub const NGINX: &str = "nginx";
 
@@ -51,6 +59,41 @@ fn slash(p: &Path) -> String {
         s.push('/');
     }
     s
+}
+
+/// Waits until something listens on `127.0.0.1:port`. Gives up at once when
+/// `pid_alive` says the process is gone, or after `timeout`.
+pub fn wait_for_port(
+    port: u16,
+    pid_alive: impl Fn() -> bool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + timeout;
+    loop {
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            return Ok(());
+        }
+        if !pid_alive() {
+            return Err("the process stopped".into());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "nothing answered on port {port} within {} s",
+                timeout.as_secs_f32().round()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// How long a service may take to open its port.
+fn service_timeout(s: Service) -> Duration {
+    match s {
+        Service::MariaDb => Duration::from_secs(20),
+        Service::Meilisearch => Duration::from_secs(10),
+        Service::Mailpit => Duration::from_secs(5),
+    }
 }
 
 /// Runs a command to the end; `Err` has its output.
@@ -135,6 +178,56 @@ impl RealEffects {
     pub fn stop_all(&mut self) {
         self.sup.stop_all();
     }
+
+    fn is_running(&self, name: &str) -> bool {
+        self.sup
+            .status()
+            .iter()
+            .any(|p| p.name == name && matches!(p.state, ProcState::Running { .. }))
+    }
+
+    /// Mailpit runs while the app runs (design §6.4).
+    pub fn start_mailpit(&mut self) -> Result<(), String> {
+        self.start_service(Service::Mailpit)
+    }
+
+    /// Port check, MariaDB's first-run init, start, then wait for its port.
+    fn start_checked(&mut self, s: Service) -> Result<(), String> {
+        let name = proc_name(s);
+        if self.is_running(name) {
+            return Ok(());
+        }
+        if let Some(port) = check_ports(services::ports(s)).first() {
+            return Err(busy_message(s, *port));
+        }
+        if s == Service::MariaDb && !mariadb_data_ready(&self.dirs) {
+            let (exe, args) = mariadb_install(&self.dirs);
+            if let Err(e) = run_capture(&exe, &args, &[]) {
+                // Half-made data would stop the next try: start clean then.
+                let _ = std::fs::remove_dir_all(self.dirs.data().join("mariadb"));
+                return Err(format!("its data folder could not be made: {e}"));
+            }
+        }
+        let spec = services::spec(&self.dirs, s);
+        for dir in [self.dirs.data().join(name), spec.cwd.clone()] {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        }
+        let log = spec.log.clone();
+        self.sup.start(spec).map_err(|e| format!("{e:#}"))?;
+        let port = services::ports(s)[services::ports(s).len() - 1];
+        if let Err(why) = wait_for_port(port, || self.is_running(name), service_timeout(s)) {
+            let crashed = !self.is_running(name);
+            let _ = self.sup.stop(name);
+            let lines = last_lines(&log, 5).join("\n");
+            return Err(if crashed {
+                format!("{} stopped right after it started: {lines}", s.label())
+            } else {
+                format!("{} did not start: {why}. {lines}", s.label())
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Effects for RealEffects {
@@ -196,32 +289,80 @@ impl Effects for RealEffects {
         Ok(())
     }
 
-    fn start_service(&mut self, _s: Service) -> Result<(), String> {
-        Err("not yet".into())
+    fn start_service(&mut self, s: Service) -> Result<(), String> {
+        self.start_checked(s)
     }
 
-    fn stop_service(&mut self, _s: Service) -> Result<(), String> {
-        Err("not yet".into())
+    fn stop_service(&mut self, s: Service) -> Result<(), String> {
+        self.sup.stop(proc_name(s)).map_err(|e| e.to_string())
     }
 
-    fn ensure_database(&mut self, _n: &DbNeed) -> Result<(), String> {
-        Err("not yet".into())
+    fn ensure_database(&mut self, n: &DbNeed) -> Result<(), String> {
+        let sql = ensure_db_sql(n)?;
+        let exe = self.dirs.tool("mariadb").join("bin").join(exe("mariadb"));
+        let mut cmd = Command::new(&exe);
+        cmd.args(["-u", "root", "--host=127.0.0.1", "--port=3306"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = quiet(&mut cmd)
+            .spawn()
+            .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // Dropped at the end of this block, so the client sees the end of input.
+            if let Err(e) = stdin.write_all(sql.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot talk to MariaDB: {e}"));
+            }
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("cannot talk to MariaDB: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
     }
 
     fn start_dev(
         &mut self,
-        _site: &Site,
-        _cert: &Path,
-        _key: &Path,
+        site: &Site,
+        cert: &Path,
+        key: &Path,
         procs: &[DevProc],
     ) -> Vec<String> {
-        procs
-            .iter()
-            .map(|p| format!("{}: not yet", p.name))
-            .collect()
+        self.stop_dev(&site.name);
+        let base_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut errors = Vec::new();
+        for p in procs {
+            let spec = dev_spec(&self.dirs, site, cert, key, p, &base_path);
+            // Each start shows only this run's output.
+            if let Some(dir) = spec.log.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&spec.log, "");
+            if let Err(e) = self.sup.start(spec) {
+                errors.push(format!("{}: {e:#}", p.name));
+            }
+        }
+        errors
     }
 
-    fn stop_dev(&mut self, _site: &str) {}
+    fn stop_dev(&mut self, site: &str) {
+        let prefix = dev_proc_name(site, "");
+        let names: Vec<String> = self
+            .sup
+            .status()
+            .into_iter()
+            .map(|p| p.name)
+            .filter(|n| n.starts_with(&prefix))
+            .collect();
+        for n in names.iter().rev() {
+            let _ = self.sup.stop(n);
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -254,6 +395,124 @@ mod tests {
         );
         let err = fx.start_nginx().unwrap_err();
         assert!(err.contains("bind() to 127.0.0.1:443 failed"), "{err}");
+    }
+
+    fn sleeper(fx: &RealEffects, name: &str) -> ProcSpec {
+        ProcSpec {
+            name: name.into(),
+            exe: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec sleep 30".into()],
+            cwd: fx.dirs.root.clone(),
+            env: vec![],
+            log: fx
+                .dirs
+                .logs()
+                .join(format!("{}.log", name.replace(':', "_"))),
+            graceful: None,
+        }
+    }
+
+    fn running(fx: &RealEffects) -> Vec<String> {
+        fx.sup
+            .status()
+            .into_iter()
+            .filter(|p| matches!(p.state, ProcState::Running { .. }))
+            .map(|p| p.name)
+            .collect()
+    }
+
+    #[test]
+    fn wait_for_port_sees_a_listener() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        wait_for_port(port, || true, Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn wait_for_port_fails_when_the_process_dies() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let t = std::time::Instant::now();
+        assert!(wait_for_port(port, || false, Duration::from_secs(5)).is_err());
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn wait_for_port_gives_up_after_the_timeout() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let err = wait_for_port(port, || true, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains(&port.to_string()), "{err}");
+    }
+
+    #[test]
+    fn a_failed_mariadb_init_leaves_no_data_folder() {
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let bin = fx.dirs.tool("mariadb").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let init = bin.join("mariadb-install-db");
+        std::fs::write(
+            &init,
+            r#"#!/bin/sh
+d="${1#--datadir=}"
+mkdir -p "$d" && touch "$d/x"
+echo 'cannot init' >&2
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = fx.start_service(Service::MariaDb).unwrap_err();
+        assert!(err.contains("cannot init"), "{err}");
+        assert!(!fx.dirs.data().join("mariadb").exists());
+        assert!(running(&fx).is_empty());
+    }
+
+    #[test]
+    fn a_service_that_dies_at_once_says_so_with_its_log() {
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let exe = fx.dirs.tool("meilisearch").join("meilisearch");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(
+            &exe,
+            "#!/bin/sh
+echo 'bad db version'
+exit 1
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = fx.start_service(Service::Meilisearch).unwrap_err();
+        assert!(
+            err.contains("Meilisearch stopped right after it started"),
+            "{err}"
+        );
+        assert!(err.contains("bad db version"), "{err}");
+    }
+
+    #[test]
+    fn stop_dev_stops_only_that_sites_processes() {
+        let (_d, mut fx) = fake_nginx("exit 0");
+        for n in [
+            "site:shop:queue",
+            "site:shop:vite",
+            "site:shop-2:queue",
+            "site:blog:queue",
+        ] {
+            let spec = sleeper(&fx, n);
+            fx.sup.start(spec).unwrap();
+        }
+        fx.stop_dev("shop");
+        let mut left = running(&fx);
+        left.sort();
+        assert_eq!(left, ["site:blog:queue", "site:shop-2:queue"]);
+        fx.stop_all();
     }
 
     #[test]
