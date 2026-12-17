@@ -74,8 +74,10 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             version: "12.3.4".into(),
             url: "https://archive.mariadb.org/mariadb-12.3.4/winx64-packages/mariadb-12.3.4-winx64.zip"
                 .into(),
-            // archive.mariadb.org is blocked in the build session: not pinned yet.
-            sha256: None,
+            // From MariaDB's download API (downloads.mariadb.org/rest-api).
+            sha256: Some(
+                "178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77".into(),
+            ),
             kind: ToolKind::Zip {
                 strip_top_dir: true,
             },
@@ -310,6 +312,17 @@ mod tests {
                 file_name: "composer.phar"
             }
         );
+    }
+
+    #[test]
+    fn mariadb_is_pinned_to_its_published_checksum() {
+        let t = pinned_tools();
+        let m = t.iter().find(|t| t.id == "mariadb").unwrap();
+        assert_eq!(
+            m.sha256.as_deref(),
+            Some("178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77")
+        );
+        assert!(m.url.ends_with("mariadb-12.3.4-winx64.zip"));
     }
 
     #[test]

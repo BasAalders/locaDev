@@ -63,3 +63,20 @@ describe('sites view', () => {
 		expect(errorMessage(new Error('boom'))).toBe('boom');
 	});
 });
+
+describe('setup on the Sites page', () => {
+	const st = (needed: boolean, first_run: boolean) => ({
+		needed,
+		first_run,
+		busy_ports: [],
+		nginx_running: true,
+		error: null,
+		warnings: []
+	});
+	it('only a first run sends the owner to setup; new tools are offered', async () => {
+		const { setupAction } = await import('../../src/lib/sites/sites');
+		expect(setupAction(st(true, true))).toBe('redirect');
+		expect(setupAction(st(true, false))).toBe('offer');
+		expect(setupAction(st(false, false))).toBe(null);
+	});
+});

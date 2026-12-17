@@ -197,6 +197,13 @@ impl RealEffects {
         if self.is_running(name) {
             return Ok(());
         }
+        let spec = services::spec(&self.dirs, s);
+        if !spec.exe.is_file() {
+            return Err(format!(
+                "{} is not installed yet. Open Setup (on the Sites page) to download it.",
+                s.label()
+            ));
+        }
         if let Some(port) = check_ports(services::ports(s)).first() {
             return Err(busy_message(s, *port));
         }
@@ -208,7 +215,6 @@ impl RealEffects {
                 return Err(format!("its data folder could not be made: {e}"));
             }
         }
-        let spec = services::spec(&self.dirs, s);
         for dir in [self.dirs.data().join(name), spec.cwd.clone()] {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -397,6 +403,14 @@ mod tests {
         assert!(err.contains("bind() to 127.0.0.1:443 failed"), "{err}");
     }
 
+    /// The port check binds the service's port for a moment: tests that
+    /// start services must not run it at the same time.
+    static PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn ports_lock() -> std::sync::MutexGuard<'static, ()> {
+        PORTS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn sleeper(fx: &RealEffects, name: &str) -> ProcSpec {
         ProcSpec {
             name: name.into(),
@@ -453,9 +467,11 @@ mod tests {
 
     #[test]
     fn a_failed_mariadb_init_leaves_no_data_folder() {
+        let _ports = ports_lock();
         let (_d, mut fx) = fake_nginx("exit 0");
         let bin = fx.dirs.tool("mariadb").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mariadbd"), "#!/bin/sh\nexit 1\n").unwrap();
         let init = bin.join("mariadb-install-db");
         std::fs::write(
             &init,
@@ -476,6 +492,7 @@ exit 1
 
     #[test]
     fn a_service_that_dies_at_once_says_so_with_its_log() {
+        let _ports = ports_lock();
         let (_d, mut fx) = fake_nginx("exit 0");
         let exe = fx.dirs.tool("meilisearch").join("meilisearch");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -494,6 +511,15 @@ exit 1
             "{err}"
         );
         assert!(err.contains("bad db version"), "{err}");
+    }
+
+    #[test]
+    fn a_service_that_is_not_downloaded_yet_says_so() {
+        let _ports = ports_lock();
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let err = fx.start_service(Service::Meilisearch).unwrap_err();
+        assert!(err.contains("Meilisearch is not installed yet"), "{err}");
+        assert!(err.contains("Setup"), "{err}");
     }
 
     #[test]

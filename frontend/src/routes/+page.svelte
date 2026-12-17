@@ -6,6 +6,7 @@
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { open as pickFolder } from '@tauri-apps/plugin-dialog';
 	import CircleX from '@lucide/svelte/icons/circle-x';
+	import Download from '@lucide/svelte/icons/download';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import Globe from '@lucide/svelte/icons/globe';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -29,7 +30,7 @@
 		type SiteView
 	} from '$lib/api';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
-	import { addFolder, addFolders, errorMessage, summary } from '$lib/sites/sites';
+	import { addFolder, addFolders, errorMessage, setupAction, summary } from '$lib/sites/sites';
 
 	let sites = $state<SiteView[] | null>(null);
 	let loadError = $state<string | null>(null);
@@ -139,7 +140,7 @@
 		void (async () => {
 			try {
 				const s = await setupStatus();
-				if (s.needed) {
+				if (setupAction(s) === 'redirect') {
 					await goto('/setup', { replaceState: true });
 					return;
 				}
@@ -177,15 +178,24 @@
 		</div>
 	</div>
 
+	{#if status && setupAction(status) === 'offer'}
+		<Alert tone="info" title="locaDev needs a few more tools">
+			<p>Your sites are served as before. Services (MariaDB, Meilisearch), Mail and dev processes need Composer, Node, MariaDB, Meilisearch and Mailpit, which Setup downloads.</p>
+			{#snippet action()}
+				<Button size="sm" variant="primary" icon={Download} onclick={() => goto('/setup')}>Set up</Button>
+			{/snippet}
+		</Alert>
+	{/if}
+
 	{#if status?.warnings.length}
 		<Alert tone="warning" title="locaDev started with a problem">
-			{#each status.warnings as w (w)}
+			{#each status.warnings as w, i (i)}
 				<p>{w}</p>
 			{/each}
 		</Alert>
 	{/if}
 
-	{#if status && !status.needed && !status.nginx_running}
+	{#if status && setupAction(status) !== 'redirect' && !status.nginx_running}
 		<Alert tone="warning" title="The web server is not running">
 			<p>{status.error ?? 'Sites cannot be reached until it runs.'}</p>
 			{#if status.busy_ports.length}

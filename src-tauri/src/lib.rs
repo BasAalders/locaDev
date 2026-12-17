@@ -57,7 +57,10 @@ fn startup_failure_text(e: &str) -> String {
 /// Adds a warning for the Sites page and tells the window to look again.
 pub fn warn(app: &tauri::AppHandle, text: String) {
     if let Some(state) = app.try_state::<AppState>() {
-        state.warnings.lock().unwrap().push(text);
+        let mut all = state.warnings.lock().unwrap();
+        if !all.contains(&text) {
+            all.push(text);
+        }
     }
     let _ = app.emit("sites-changed", ());
 }
@@ -101,8 +104,9 @@ pub fn run() {
             }
             tray::create(app.handle())?;
             update::start_checks(app.handle().clone());
-            // nginx serves the off pages while the app runs (after setup).
-            if locadev_core::setup::missing_parts(&dirs, &php).is_empty() {
+            // nginx serves the off pages while the app runs (after the first
+            // setup; tools a later update adds don't hold it back).
+            if !locadev_core::setup::first_run(&locadev_core::setup::missing_parts(&dirs, &php)) {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let r = setup::start_services(&handle);

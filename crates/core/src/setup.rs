@@ -30,6 +30,18 @@ pub enum Part {
     Mailpit,
 }
 
+/// A missing web-server part (nginx, mkcert, PHP, nginx's settings, the CA):
+/// nothing can be served until setup runs. The tools M2 added only stop
+/// their own service, so sites keep being served while they are missing.
+pub fn first_run(missing: &[Part]) -> bool {
+    missing.iter().any(|p| {
+        matches!(
+            p,
+            Part::Nginx | Part::Mkcert | Part::Php(_) | Part::NginxConfig | Part::Ca
+        )
+    })
+}
+
 /// Written after `mkcert -install` succeeds.
 pub fn ca_marker(dirs: &DataDirs) -> PathBuf {
     dirs.certs().join("ca").join("trusted")
@@ -292,6 +304,27 @@ mod tests {
         touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
         assert!(missing_parts(&d, "8.4").is_empty());
+    }
+
+    #[test]
+    fn only_the_web_server_parts_make_a_first_run() {
+        assert!(!first_run(&[
+            Part::Composer,
+            Part::Node,
+            Part::MariaDb,
+            Part::Meilisearch,
+            Part::Mailpit
+        ]));
+        assert!(!first_run(&[]));
+        for p in [
+            Part::Nginx,
+            Part::Mkcert,
+            Part::Php("8.4".into()),
+            Part::NginxConfig,
+            Part::Ca,
+        ] {
+            assert!(first_run(&[Part::Mailpit, p.clone()]), "{p:?}");
+        }
     }
 
     #[test]

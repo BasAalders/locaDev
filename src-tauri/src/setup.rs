@@ -31,7 +31,7 @@ pub struct PortInUse {
 #[derive(Serialize)]
 pub struct SetupStatus {
     pub needed: bool,
-    /// nginx itself is missing: the very first setup, not new tools after an update.
+    /// A web-server part is missing (`setup::first_run`): nothing is served until setup runs.
     pub first_run: bool,
     pub busy_ports: Vec<PortInUse>,
     pub nginx_running: bool,

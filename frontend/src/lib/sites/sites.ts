@@ -1,5 +1,5 @@
 // Sites page logic, kept out of the components so it can be tested.
-import { addSite, addSites, type SiteView } from '$lib/api';
+import { addSite, addSites, type SetupStatus, type SiteView } from '$lib/api';
 
 export type AddOutcome =
 	| { kind: 'added'; name: string }
@@ -10,6 +10,13 @@ export type AddOutcome =
 export function summary(sites: SiteView[]): string {
 	const on = sites.filter((s) => s.on).length;
 	return `${sites.length} ${sites.length === 1 ? 'site' : 'sites'} · ${on} on`;
+}
+
+/** A first run must go to setup; tools added by an update are offered, and
+ * the sites keep being served meanwhile. */
+export function setupAction(s: SetupStatus): 'redirect' | 'offer' | null {
+	if (!s.needed) return null;
+	return s.first_run ? 'redirect' : 'offer';
 }
 
 export function switchLabel(s: SiteView): string {

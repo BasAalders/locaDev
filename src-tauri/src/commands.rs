@@ -344,7 +344,7 @@ pub async fn setup_status(app: AppHandle) -> setup::SetupStatus {
     read_sites(app, |state, sites| {
         let missing = missing_parts(&sites.dirs, &sites.cfg.settings.default_php);
         let needed = !missing.is_empty();
-        let first_run = missing.contains(&locadev_core::setup::Part::Nginx);
+        let first_run = locadev_core::setup::first_run(&missing);
         let nginx_running = sites.effects.nginx_running();
         setup::SetupStatus {
             needed,

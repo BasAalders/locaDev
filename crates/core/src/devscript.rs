@@ -163,7 +163,8 @@ fn command(
 }
 
 /// `PATH` = the app's Node, the site's PHP, then the app's own `PATH`, so
-/// scripts that call `node`, `php` or `npm` get the app's tools.
+/// scripts that call `node`, `php` or `npm` get the app's tools; and the
+/// app's own `php.ini` for every PHP they start.
 fn run_env(dirs: &DataDirs, site: &Site, base_path: &OsStr) -> Vec<(String, String)> {
     let dirs_first = [dirs.tool("node"), dirs.php(&site.php)];
     let all: Vec<PathBuf> = dirs_first
@@ -173,7 +174,13 @@ fn run_env(dirs: &DataDirs, site: &Site, base_path: &OsStr) -> Vec<(String, Stri
     let path = std::env::join_paths(&all)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| base_path.to_string_lossy().into_owned());
-    vec![("PATH".into(), path)]
+    vec![
+        ("PATH".into(), path),
+        // php.exe reads PHPRC before its own folder: point it at the app's
+        // php.ini, and let no other install add its ini files.
+        ("PHPRC".into(), path_str(&dirs.php(&site.php))),
+        ("PHP_INI_SCAN_DIR".into(), String::new()),
+    ]
 }
 
 /// Tab names the details page uses itself; a process can't take them.
@@ -181,9 +188,22 @@ const RESERVED: [&str; 3] = ["all", "logs", "install"];
 
 pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: bool) -> DevPlan {
     let mut plan = DevPlan::default();
-    let entry = composer_json
+    let dev = composer_json
         .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-        .and_then(|v| concurrently_entry(&v["scripts"]["dev"]));
+        .map(|v| v["scripts"]["dev"].clone())
+        .unwrap_or(serde_json::Value::Null);
+    let entry = concurrently_entry(&dev);
+    if entry.is_none() {
+        // A dev script locaDev can't split: name each of its commands.
+        for e in dev_entries(&dev) {
+            if !e.starts_with("Composer\\") {
+                plan.skipped.push(format!(
+                    "{e}: locaDev only runs the commands of a \"concurrently\" line"
+                ));
+            }
+        }
+    }
+    let had_script = !dev_entries(&dev).is_empty();
     if let Some(words) = entry {
         let (commands, names) = commands_and_names(&words);
         let mut taken: Vec<String> = RESERVED.map(String::from).to_vec();
@@ -246,18 +266,29 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
                 args: ["run", "dev"].map(String::from).to_vec(),
             });
         }
+        if had_script && !plan.procs.is_empty() {
+            let names: Vec<&str> = plan.procs.iter().map(|p| p.name.as_str()).collect();
+            plan.skipped.push(format!(
+                "composer dev could not be used as it is, so locaDev runs its defaults instead: {}",
+                names.join(", ")
+            ));
+        }
     }
     plan
 }
 
-/// The words of the first `concurrently` / `npx concurrently` entry, after it.
-fn concurrently_entry(dev: &serde_json::Value) -> Option<Vec<String>> {
-    let entries: Vec<&str> = match dev {
+/// The entries of `scripts.dev` (a string or an array of strings).
+fn dev_entries(dev: &serde_json::Value) -> Vec<&str> {
+    match dev {
         serde_json::Value::String(s) => vec![s.as_str()],
         serde_json::Value::Array(a) => a.iter().filter_map(|v| v.as_str()).collect(),
-        _ => return None,
-    };
-    entries.into_iter().find_map(|e| {
+        _ => vec![],
+    }
+}
+
+/// The words of the first `concurrently` / `npx concurrently` entry, after it.
+fn concurrently_entry(dev: &serde_json::Value) -> Option<Vec<String>> {
+    dev_entries(dev).into_iter().find_map(|e| {
         let words = split_args(e);
         match words.first().map(String::as_str) {
             Some("concurrently") => Some(words[1..].to_vec()),
@@ -449,12 +480,48 @@ mod tests {
     }
 
     #[test]
+    fn a_dev_script_without_concurrently_names_what_is_not_run() {
+        let json = r#"{"scripts":{"dev":["@php artisan horizon", "npm run dev:ssr"]}}"#;
+        let p = dev_plan(Some(json), true, true);
+        assert!(p.fallback);
+        assert_eq!(names(&p), ["queue", "vite"]);
+        assert!(
+            p.skipped
+                .iter()
+                .any(|s| s.starts_with("@php artisan horizon:")),
+            "{:?}",
+            p.skipped
+        );
+        assert!(p.skipped.iter().any(|s| s.starts_with("npm run dev:ssr:")));
+        assert!(
+            p.skipped
+                .iter()
+                .any(|s| s.contains("locaDev runs its defaults instead: queue, vite")),
+            "{:?}",
+            p.skipped
+        );
+    }
+
+    #[test]
+    fn no_dev_script_at_all_needs_no_note() {
+        let p = dev_plan(Some(r#"{"scripts":{}}"#), true, true);
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+    }
+
+    #[test]
     fn only_dropped_commands_fall_back() {
         let json = r#"{"scripts":{"dev":"concurrently \"php artisan serve\""}}"#;
         let p = dev_plan(Some(json), true, true);
         assert!(p.fallback);
         assert_eq!(names(&p), ["queue", "vite"]);
         assert!(p.skipped.iter().any(|s| s.contains("artisan serve")));
+        assert!(
+            p.skipped
+                .iter()
+                .any(|s| s.contains("defaults instead: queue, vite")),
+            "{:?}",
+            p.skipped
+        );
     }
 
     #[test]
@@ -515,6 +582,10 @@ mod tests {
             "{path}"
         );
         assert!(path.ends_with("/usr/bin"), "{path}");
+        // The app's own php.ini, never one from Laragon/XAMPP's PHPRC.
+        let phprc = d.php("8.4").to_string_lossy().into_owned();
+        assert_eq!(env_of(&s, "PHPRC"), Some(phprc.as_str()));
+        assert_eq!(env_of(&s, "PHP_INI_SCAN_DIR"), Some(""));
         assert_eq!(s.cwd, PathBuf::from("/sites/shop"));
         assert_eq!(s.log, d.site_logs("shop").join("vite.log"));
         assert!(s.graceful.is_none());
@@ -572,6 +643,7 @@ mod tests {
         assert!(n.args[0].ends_with("npm-cli.js"));
         assert_eq!(n.args[1], "install");
         assert!(n.env.iter().any(|(k, _)| k == "PATH"));
+        assert!(s.env.iter().any(|(k, _)| k == "PHPRC"));
     }
 
     #[test]

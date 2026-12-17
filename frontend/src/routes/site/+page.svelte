@@ -228,7 +228,7 @@
 
 		{#if d.start_errors.length}
 			<Alert tone="danger" title="Some processes did not start">
-				{#each d.start_errors as e (e)}<p>{e}</p>{/each}
+				{#each d.start_errors as e, i (i)}<p>{e}</p>{/each}
 			</Alert>
 		{/if}
 
@@ -261,7 +261,7 @@
 						<dt>Not run</dt>
 						<dd>
 							<ul class="plain">
-								{#each d.skipped as s (s)}<li>{s}</li>{/each}
+								{#each d.skipped as s, i (i)}<li>{s}</li>{/each}
 							</ul>
 						</dd>
 					{/if}
