@@ -1,0 +1,59 @@
+/* Tailwind v4 without its default theme: every value maps to a design
+   token from tokens.css, so utilities can't introduce new colours. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* Self-hosted IBM Plex (SIL OFL 1.1), Latin subset: the UI is English only. */
+@import '@fontsource/ibm-plex-sans/latin-400.css';
+@import '@fontsource/ibm-plex-sans/latin-500.css';
+@import '@fontsource/ibm-plex-sans/latin-600.css';
+@import '@fontsource/ibm-plex-mono/latin-400.css';
+@import '@fontsource/ibm-plex-mono/latin-500.css';
+
+/* The shared look (family-ui, design §6.6): themes, tokens, ui (components
+   layer), appearance and motion (unlayered), in that order. */
+@import 'family-ui/styles.css';
+/* Its components use a few utility classes: let Tailwind see them. */
+@source '../node_modules/family-ui/dist';
+
+/* `inline reference`: utilities compile to var(--token) directly and no
+   theme variables are emitted, so tokens.css stays the only definition. */
+@theme inline reference {
+	--*: initial;
+	--color-bg: var(--bg);
+	--color-elevated: var(--bg-elevated);
+	--color-subtle: var(--bg-subtle);
+	--color-border: var(--border);
+	--color-border-strong: var(--border-strong);
+	--color-text: var(--text);
+	--color-muted: var(--text-muted);
+	--color-faint: var(--text-faint);
+	--color-accent: var(--accent);
+	--color-accent-hover: var(--accent-hover);
+	--color-accent-fg: var(--accent-fg);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--color-danger: var(--danger);
+	--color-info: var(--info);
+	--font-ui: var(--font-sans);
+	--font-code: var(--font-mono);
+	--text-xs: var(--text-xs);
+	--text-sm: var(--text-sm);
+	--text-base: var(--text-base);
+	--text-md: var(--text-md);
+	--text-lg: var(--text-lg);
+	--text-xl: var(--text-xl);
+	--text-2xl: var(--text-2xl);
+	--text-3xl: var(--text-3xl);
+	--radius-sm: var(--radius-sm);
+	--radius-md: var(--radius-md);
+	--radius-lg: var(--radius-lg);
+	--radius-xl: var(--radius-xl);
+	--radius-full: var(--radius-full);
+	--spacing: 4px;
+	--breakpoint-sm: 640px;
+	--breakpoint-md: 720px;
+	--breakpoint-lg: 960px;
+}

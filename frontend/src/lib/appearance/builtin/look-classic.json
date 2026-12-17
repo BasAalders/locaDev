@@ -1,0 +1,18 @@
+{
+  "kind": "vpsm.look",
+  "schema": 1,
+  "id": "builtin.classic",
+  "name": "Classic",
+  "description": "locaDev's default look",
+  "theme": "builtin.pilot",
+  "nav": "left",
+  "surfaces": {
+    "card": "flat",
+    "tile": "plain",
+    "table": "lines",
+    "radius": "soft",
+    "density": "comfortable",
+    "font": "m"
+  },
+  "layouts": {}
+}
