@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod control;
+pub mod env;
 pub mod hosts;
 pub mod hosts_file;
 pub mod names;
@@ -11,6 +12,7 @@ pub mod paths;
 pub mod php;
 pub mod plan;
 pub mod ports;
+pub mod services;
 pub mod setup;
 pub mod sites;
 pub mod spawn;
