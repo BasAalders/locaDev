@@ -24,6 +24,8 @@
 		newSiteStatus,
 		type NewSiteView,
 		openFolder,
+		openInPhpStorm,
+		openTerminal,
 		openSite,
 		removeSite,
 		setSiteOn,
@@ -269,6 +271,8 @@
 								ontoggle={(on) => toggle(site, on)}
 								onopen={() => act(() => openSite(site.name), "The site didn't open")}
 								onfolder={() => act(() => openFolder(site.name), "The folder didn't open")}
+								onterminal={() => act(() => openTerminal(site.name), "The terminal didn't open")}
+								onphpstorm={() => act(() => openInPhpStorm(site.name), "PhpStorm didn't open")}
 								onremove={() => (removing = site)}
 							/>
 						{/each}

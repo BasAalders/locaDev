@@ -102,6 +102,8 @@ export const removeSite = (name: string) => invoke<void>('remove_site', { name }
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });
+export const openTerminal = (name: string) => invoke<void>('open_terminal', { name });
+export const openInPhpStorm = (name: string) => invoke<void>('open_in_phpstorm', { name });
 export const siteDetails = (name: string) => invoke<SiteDetails>('site_details', { name });
 /** `tab`: a process name, `logs` or `install`. */
 export const siteOutput = (name: string, tab: string, offset: number) =>

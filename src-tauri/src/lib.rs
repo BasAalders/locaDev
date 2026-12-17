@@ -9,6 +9,7 @@ mod install;
 mod newsite;
 mod open;
 mod setup;
+mod shortcuts;
 mod sys;
 mod tray;
 pub mod update;
@@ -149,6 +150,8 @@ pub fn run() {
             commands::set_site_on,
             commands::open_site,
             commands::open_folder,
+            shortcuts::open_terminal,
+            shortcuts::open_in_phpstorm,
             commands::update_status,
             commands::check_update,
             commands::install_update,

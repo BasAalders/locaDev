@@ -19,6 +19,7 @@ pub mod ports;
 pub mod project;
 pub mod services;
 pub mod setup;
+pub mod shortcuts;
 pub mod sites;
 pub mod spawn;
 pub mod supervisor;

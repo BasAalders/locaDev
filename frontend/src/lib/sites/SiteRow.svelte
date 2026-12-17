@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Code from '@lucide/svelte/icons/code';
+	import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Badge from 'family-ui/ui/Badge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
@@ -14,9 +16,11 @@
 		ontoggle: (on: boolean) => void;
 		onopen: () => void;
 		onfolder: () => void;
+		onterminal: () => void;
+		onphpstorm: () => void;
 		onremove: () => void;
 	}
-	let { site, busy, ontoggle, onopen, onfolder, onremove }: Props = $props();
+	let { site, busy, ontoggle, onopen, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
 </script>
 
 <tr aria-busy={busy}>
@@ -47,6 +51,8 @@
 			{#if busy}<span class="faint small">Working…</span>{/if}
 			<Button size="sm" variant="secondary" icon={ExternalLink} onclick={onopen} disabled={busy}>Open</Button>
 			<Button size="sm" variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {site.name}" title="Open folder" onclick={onfolder} />
+			<Button size="sm" variant="ghost" icon={SquareTerminal} iconOnly aria-label="Open terminal here for {site.name}" title="Open terminal here" onclick={onterminal} />
+			<Button size="sm" variant="ghost" icon={Code} iconOnly aria-label="Open {site.name} in PhpStorm" title="Open in PhpStorm" onclick={onphpstorm} />
 			<Button size="sm" variant="ghost" icon={Trash2} iconOnly aria-label="Remove {site.name}" title="Remove" onclick={onremove} disabled={busy} />
 		</div>
 	</td>
@@ -75,8 +81,11 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-xs);
 	}
+	/* The path takes the space the other columns leave, and shortens with "…". */
 	.path {
-		max-width: 320px;
+		width: 100%;
+		max-width: 0;
+		min-width: 120px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -86,7 +95,7 @@
 	}
 	.row-acts {
 		display: flex;
-		gap: 6px;
+		gap: 4px;
 		justify-content: flex-end;
 		align-items: center;
 	}

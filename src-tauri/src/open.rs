@@ -34,18 +34,34 @@ fn allowed(target: &str) -> bool {
             && (b[2] == b'\\' || b[2] == b'/'))
 }
 
+/// Starts `cmd` outside the app's Job Object, so it outlives the app; with
+/// `console`, in a console window of its own. Only for the owner's own
+/// programs (browser, Explorer, terminal, PhpStorm), never a site's processes.
+pub fn detached(cmd: &mut Command, console: bool) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let flags = if console {
+            CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_CONSOLE
+        } else {
+            CREATE_BREAKAWAY_FROM_JOB
+        };
+        cmd.creation_flags(flags);
+    }
+    #[cfg(not(windows))]
+    let _ = console;
+    cmd
+}
+
 /// Opens `target` outside the app's Job Object, so it outlives the app.
 pub fn open(target: &str) -> Result<(), String> {
     if !allowed(target) {
         return Err(format!("cannot open {target}"));
     }
     let mut cmd = open_command(target);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
-    }
+    detached(&mut cmd, false);
     // explorer.exe exits with 1 even when it worked; only a failed start counts.
     cmd.spawn()
         .map(|_| ())
@@ -75,6 +91,16 @@ mod tests {
         assert!(allowed("C:\\Users\\me\\shop"));
         assert!(allowed("D:/work/shop"));
         assert!(allowed("\\\\nas\\sites\\shop"));
+    }
+
+    #[test]
+    fn detached_keeps_the_program_and_arguments() {
+        let mut cmd = Command::new("phpstorm64.exe");
+        cmd.arg("C:\\Sites\\shop");
+        detached(&mut cmd, true);
+        assert_eq!(cmd.get_program(), "phpstorm64.exe");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["C:\\Sites\\shop"]);
     }
 
     #[test]

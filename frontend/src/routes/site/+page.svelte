@@ -7,8 +7,10 @@
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Code from '@lucide/svelte/icons/code';
 	import Package from '@lucide/svelte/icons/package';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 	import Alert from 'family-ui/ui/Alert.svelte';
 	import Badge from 'family-ui/ui/Badge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
@@ -18,6 +20,8 @@
 	import {
 		installDeps,
 		openFolder,
+		openInPhpStorm,
+		openTerminal,
 		openSite,
 		setSiteOn,
 		siteDetails,
@@ -189,6 +193,8 @@
 				</label>
 				<Button variant="secondary" icon={ExternalLink} onclick={() => act(() => openSite(name), "The site didn't open")}>Open</Button>
 				<Button variant="ghost" icon={FolderOpen} onclick={() => act(() => openFolder(name), "The folder didn't open")}>Folder</Button>
+				<Button variant="ghost" icon={SquareTerminal} onclick={() => act(() => openTerminal(name), "The terminal didn't open")}>Terminal</Button>
+				<Button variant="ghost" icon={Code} onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")}>PhpStorm</Button>
 			</div>
 		{/if}
 	</div>
