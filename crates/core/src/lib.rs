@@ -4,11 +4,14 @@
 pub mod config;
 pub mod control;
 pub mod hosts;
+pub mod hosts_file;
 pub mod names;
 pub mod nginx;
 pub mod paths;
 pub mod php;
 pub mod plan;
 pub mod ports;
+pub mod sites;
+pub mod spawn;
 pub mod supervisor;
 pub mod tools;
