@@ -1,0 +1,268 @@
+# locaDev — design
+
+Status: **draft, waiting for the owner's approval.** Worked out with the owner in a brainstorm on 2026-12-15/17.
+Mockups of the main window: https://claude.ai/artifact/SVyAcGhmJ8hMTNE9pdqbH8 (three options; the owner liked all three).
+Everything marked *(my call)* is Claude's and the owner can override it. Everything else is the owner's.
+
+---
+
+## 1. Intent
+
+A personal **local development environment for Windows**, in the spirit of Laravel Herd but with nothing behind a paywall.
+The owner works mostly on **Laravel** projects, edits code in **PhpStorm**, and wants:
+
+- a new or existing project to be a working site at `https://<name>.bas` without setup;
+- sites **off by default**, so nothing eats CPU/RAM until it is switched on;
+- the services a project needs (MySQL, Meilisearch, Mailpit) there when needed;
+- the site on their **phone, from guest Wi-Fi or 5G**;
+- one window to control it all, that **looks and feels like vpsManager** (the owner's own web hosting panel, `BasAalders/vpsManager`).
+
+The owner will test a lot, so **self-update from GitHub is part of the first milestone**.
+
+Working name: **locaDev**, after the repository *(my call)*.
+
+## 2. Goals, non-goals, anti-goals
+
+### Goals (all milestones)
+
+1. **Window app** (clicking, not typing) with the vpsManager family look and its appearance system.
+2. **Sites**: "Add folder" always easy to reach; one folder = one site at `https://<folder>.bas`; on/off switch per site, **off by default**.
+3. **New Laravel site** from the app.
+4. **Turning a site on** starts what `composer dev` would start (Vite, queue worker, log viewer) **except Laravel's own `localhost:8000` server**; the app's web server serves the site instead.
+5. **Services from `.env`**: MySQL and Meilisearch start when a site that is on needs them, stop when no site that is on needs them. Mailpit always runs.
+6. **"This site is off" page** with a **Turn on** button when you open an off site in the browser *(my call, owner did not object)*.
+7. **Share to phone**: a random public link (`*.trycloudflare.com`) plus a QR code; works from any network; styles and scripts load on the phone.
+8. **Dashboard**: CPU and RAM **used by the app and what it started** (not the whole computer), per service and per site that is on, with a short history graph.
+9. **Database viewer/editor**: pick a database and table, see rows (paging, sort, search), edit cells, add and delete rows.
+10. **Per site**: "Open terminal here" and "Open in PhpStorm" buttons.
+11. **PHP manager**: install PHP versions, choose one per site, manage extensions and `php.ini`.
+12. **Brings its own tools** (PHP versions, Composer, Node) and **detects** ones already on the PATH.
+13. **PATH switch**: one button puts the app's tools first on PATH; the old PATH is saved and a **Restore** button puts it back exactly.
+14. **Settings page** and the full **Appearance page**.
+15. **Self-update**: every push to `main` builds a new version on GitHub; the app shows "New version available" with what changed; one click updates and restarts, keeping sites and settings.
+16. Later: **plain PHP, WordPress, Node** projects (own milestone, last).
+
+### Non-goals
+
+- SQL console, table structure editing, import/export in the database viewer (PhpStorm covers them; may come later).
+- Live reload (HMR) on the phone. The shared page loads with styles; changes need a refresh *(my call)*.
+- Redis, PostgreSQL, Docker, or any service the owner did not ask for. Ask first.
+- A stable or custom phone link (owner chose random links).
+- macOS/Linux builds.
+- Code-signing the Windows installer (SmartScreen may warn on first install; updates are fine). *(my call)*
+- Theme upload / theme editor (vpsManager has not built that either).
+
+### Anti-goals (would be a failure even if it works)
+
+- **Orphan processes**: anything the app started still running after the app has stopped it or exited.
+- **Breaking the owner's existing setup** without a way back (PATH, hosts file, an existing PHP install).
+- **Changing an existing project's files** behind the owner's back. Existing projects are read, not rewritten. (New Laravel sites get their `.env` filled in; that is the point of creating them.)
+- **A heavy app**: an idle app that costs noticeable CPU/RAM defeats "off by default to save resources".
+- A UAC prompt for routine actions (switching a site on/off, sharing, starting services).
+- A local control API that **any website** in the browser could call (see §7).
+
+## 3. Constraints
+
+- **Windows 10/11 x64.** WebView2 (built into Windows 11, standard on 10).
+- **Stack = vpsManager's** (owner's decision): Rust + Tauri 2, SvelteKit (adapter-static) + TypeScript + Tailwind 4 + Svelte 5, IBM Plex Sans/Mono, Lucide icons.
+- **Private GitHub repo** `BasAalders/locaDev`.
+- Owner directs and tests; does not review every line. Plain language, short and concrete.
+- Admin rights are needed for: the hosts file, and the system PATH. Nothing else. Ports 80/443 do **not** need admin on Windows.
+
+## 4. Approaches considered
+
+| | What | Trade-off |
+|---|---|---|
+| **A (chosen)** | **Tauri 2: Rust + Svelte**, the same stack as vpsManager | Same look *and* same code habits; vpsManager's UI library and appearance system carry over directly; small (~10 MB), light on RAM; Tauri has a self-updater that works with private releases. Rust builds are slow: ~5–10 min per push before an update is ready. |
+| B | Wails: Go + Svelte (the owner's first idea) | Same look via the same Svelte frontend; Go builds in 1–2 min. Nothing of vpsManager's Rust can be reused, the projects drift apart; self-update written by hand. |
+| C | Electron + Svelte | Dropped: ships a whole browser, heavy on RAM, against "save resources". |
+
+Owner picked **A** on 2026-12-17.
+
+## 5. What the owner sees
+
+### 5.1 Navigation (same shell as vpsManager)
+
+Dashboard · Sites · Databases · Mail (Mailpit inbox) · PHP · Settings · Appearance.
+Nav position, theme, surfaces, density and motion follow the vpsManager appearance system (§6.6).
+
+### 5.2 Sites page
+
+A list of sites (mockup A is the default layout; cards B and sidebar-with-details C are alternative **page layouts** in the appearance system, like vpsManager's per-page layouts *(my call)*).
+
+Per site: on/off switch, `https://<name>.bas` link, folder, PHP version, services it uses (from `.env`), buttons **Open**, **Share**, **Open terminal here**, **Open in PhpStorm**, and a details view with:
+- the processes running for it (Vite, queue, logs) and the services it uses;
+- live output per process (tabs: All, Vite, Queue, Logs);
+- PHP version picker;
+- the share panel (link, QR code, copy, stop).
+
+Header buttons: **Add folder** (primary, always visible; dropping a folder on the window also works) and **New Laravel site**.
+
+Empty state: "No sites yet" with the same two buttons.
+
+### 5.3 "This site is off" page
+
+Opening `https://<name>.bas` for an off site shows a small page in the app's look: "*name* is off" and a **Turn on** button. Once on, the page reloads into the site.
+
+### 5.4 Dashboard
+
+- Totals: CPU % and RAM used by **all processes the app started** (web server, PHP workers, MariaDB, Meilisearch, Mailpit, each site's Node/PHP processes, tunnels) plus the app itself.
+- Breakdown: per service and per site that is on, each with its switch.
+- A graph of the last 15 minutes *(my call)*.
+- Uses vpsManager's dashboard blocks and stat tiles (gradient/tinted/rings etc. per appearance settings).
+
+### 5.5 Databases
+
+Database list → table list → rows grid. Paging (50 rows), sort by column, search. Click a cell to edit; add row; delete row (asks to confirm). Tables **without a primary key are read-only** (no safe way to target one row) and say so *(my call)*.
+
+### 5.6 PHP page
+
+Installed versions (app's own) and versions **found on PATH** (e.g. "PHP 8.2 in C:\php", shown but not managed). Install/remove versions, default version, extensions on/off per version, a few common `php.ini` settings (memory limit, upload size, max execution time) plus "Edit php.ini". The **PATH switch** and **Restore** live here too (they cover PHP, Composer and Node).
+
+### 5.7 Settings
+
+Default PHP version, projects folder for new sites (default `%USERPROFILE%\Sites` *(my call)*), GitHub token for updates, update check, start with Windows (off by default *(my call)*), ports, data folder location (read-only), open logs folder.
+
+## 6. How it works
+
+### 6.1 Processes and "no orphans"
+
+- Every process the app starts goes into one **Windows Job Object** with "kill on job close". If the app exits or crashes, Windows kills all of them.
+- The app tracks each process (service or site process), its PID, start time, log file, and restarts nothing on its own unless told *(my call: crashed processes show as "stopped, crashed" with the last log lines; no auto-restart loop)*.
+- Graceful stop first (nginx `-s quit`, MariaDB shutdown command, Ctrl-Break / close for others), forced kill of the process tree after a timeout.
+- CPU/RAM per process via the `sysinfo` crate, summed per process tree.
+
+### 6.2 Web server, domains and HTTPS
+
+- **nginx** for Windows, same as vpsManager uses on Linux *(my call)*. One vhost per site, generated from templates; config validated (`nginx -t`) before reload and rolled back on failure (same rule as vpsManager).
+- Laravel sites use the `public/` folder as web root when it exists.
+- **PHP on Windows**: `php-cgi` handles **one request at a time**. Each PHP version runs a **small pool** of `php-cgi` workers (default 4 *(my call)*) behind an nginx upstream, with `PHP_FCGI_MAX_REQUESTS=0`. The pool starts when the first site using that version turns on, stops when the last turns off.
+- **HTTPS**: a local certificate authority created on first run and added to the Windows **user** trust store (no admin; Windows shows one confirmation). One certificate per site covering `<name>.bas` and `*.<name>.bas`. Bundled **mkcert** or Rust `rcgen` — builder's choice; it must also cover Firefox if installed.
+- **Domains**: entries in the Windows **hosts file** inside a managed block (`# locaDev start` … `# locaDev end`), rewritten as a whole from the site list. Only `127.0.0.1` (no `::1`, nginx listens on IPv4).
+  - Writing the hosts file needs admin. The app runs a tiny elevated helper (the same exe with a hidden argument) through **one UAC prompt** only when the site list changes (add/remove/rename). Turning sites on/off never touches the hosts file: off sites stay in it and get the "off" page.
+- **Ports in use** (80, 443, 3306, 7700, 1025/8025): checked before start; a clear message names the port and, where possible, the program holding it (IIS, Skype, another Herd/Laragon, an existing MySQL service).
+- The off-site page and the app's control endpoint are served by the web server/app itself (§7).
+
+### 6.3 Turning a Laravel site on (`composer dev` without `artisan serve`)
+
+1. Read `composer.json` → `scripts.dev`. Laravel's default runs `npx concurrently` with `php artisan serve`, `php artisan queue:listen`, `php artisan pail`, `npm run dev`.
+2. Parse the commands from it; **drop the one that runs `artisan serve`**; run each remaining one as its **own tracked process** (so the dashboard can show each one, and the details view has a tab per process). If the script can't be understood, fall back to the defaults: queue listener, log viewer, `npm run dev` *(my call)*.
+3. **Log viewer on Windows**: `artisan pail` needs the `pcntl` extension, which does not exist on Windows. The app shows `storage/logs/laravel.log` live itself instead of running pail *(my call)*.
+4. **Vite and HTTPS**: the site is `https://<name>.bas`, but Vite's dev server is `http://localhost:5173`, which the browser blocks on an HTTPS page (mixed content). The app starts Vite with the site's certificate so it serves HTTPS on the site's name (laravel-vite-plugin reads `VITE_DEV_SERVER_KEY` / `VITE_DEV_SERVER_CERT`; builder to confirm against the current plugin). No change to the project's files.
+5. Several sites can be on at once; Vite picks the next free port itself.
+8. When the app starts, **every site starts off** (off by default), except right after a self-update, which brings back the sites that were on *(my call)*.
+6. Start the services the site's `.env` asks for (§6.4), then the PHP pool for its version, then reload nginx so it serves the site instead of the "off" page.
+7. If `node_modules` or `vendor` is missing, the site's details say so and offer **Install** (`npm install` / `composer install`) instead of failing quietly *(my call)*.
+
+Turning off reverses it. Services stop when no site that is on uses them.
+
+### 6.4 Services
+
+| Service | When it runs | Notes |
+|---|---|---|
+| nginx | while the app runs | serves on/off pages; tiny |
+| Mailpit | while the app runs | SMTP 1025, inbox 8025; inbox linked in the nav |
+| MariaDB (for "MySQL") | when a site that is on has `DB_CONNECTION=mysql` or `mariadb` | **MariaDB** like vpsManager *(my call; the owner said "MySQL", Laravel treats them the same)*; port 3306; `root` without password, local only |
+| Meilisearch | when a site that is on has `SCOUT_DRIVER=meilisearch` | port 7700, no master key locally |
+
+All bound to `127.0.0.1`. Data under the app's data folder.
+
+### 6.5 New Laravel site
+
+Asks for a name (becomes the folder and the `.bas` name) and the PHP version. Then, in the projects folder: `composer create-project laravel/laravel <name>` with the app's PHP and Composer, then fill in `.env`: `APP_URL=https://<name>.bas`, `DB_CONNECTION=mysql` with a new database `<name>` on the local MariaDB (new Laravel projects default to SQLite; the owner wants MySQL), `MAIL_*` pointing at Mailpit. Then `npm install`, migrations, add the site (one UAC prompt for the hosts file). Shows progress with live output. Optional starter kits / Meilisearch / Scout: **later** *(my call; ask the owner)*.
+
+### 6.6 The family look (shared with vpsManager)
+
+The app uses vpsManager's UI library (`frontend/src/lib/ui`) and appearance system (`frontend/src/lib/appearance`: themes as data, Looks, nav positions, per-page layouts, surfaces, motion levels, `prefers-reduced-motion` → Off). Built-in themes are the same six (Pilot, Midnight, Paper, Aurora, Ocean, Duo). Settings stored locally by the app.
+
+Site names come from the folder name, lower-cased, with anything other than letters, digits and `-` turned into `-`; a clash asks for another name *(my call)*.
+
+How the code is shared is an open question (§11).
+
+### 6.7 Own tools, detection, PATH switch
+
+- **Downloaded on first run** into the app's data folder (keeps the app small and updates fast) *(my call)*: PHP (NTS x64 builds from windows.php.net, default the newest stable), Composer (`composer.phar` + a `.bat`), Node LTS (zip from nodejs.org), nginx, MariaDB, Meilisearch, Mailpit, cloudflared.
+- **Shims folder** `bin\` with `php`, `composer`, `node`, `npm`, `npx`. The `php` shim picks the **site's PHP version** when the current folder is inside a site, else the default *(my call, like Herd)*.
+- **Detection**: scan PATH for `php`, `composer`, `node`; show what was found and its version.
+- **"Open terminal here"** always gets the shims first on its PATH, whether or not the PATH switch is on. Uses Windows Terminal if installed, else `cmd`.
+- **PATH switch**:
+  - Saves a snapshot of the user PATH **and** system PATH (JSON with timestamp) before any change.
+  - Puts `bin\` first on the **user** PATH; removes other `php`/`composer`/`node` folders from the user PATH.
+  - If a conflicting tool is on the **system** PATH (which always wins over the user PATH), it explains this and offers to change the system PATH too, which needs one UAC prompt.
+  - **Restore** writes the saved snapshot back exactly. Both broadcast the change to Windows.
+  - Tells the owner that open terminals and PhpStorm need a restart to see it.
+
+### 6.8 Share to phone
+
+- **cloudflared quick tunnel** (free, no account) → a random `https://<words>.trycloudflare.com` link. A QR code in the app.
+- The tunnel points at a **per-share local nginx server** (own port on 127.0.0.1) serving that site under **any host name**, so Laravel builds links for the trycloudflare address (not `<name>.bas`). It passes `HTTPS=on` to PHP so links are `https://`.
+- **Styles/scripts on the phone**: the phone can't reach the Vite dev server. The shared page must load with its CSS/JS (non-goal: live reload on the phone). Builder picks the way (e.g. build assets for the share, or proxy Vite through the share server); it must not leave the project changed after sharing stops.
+- Shows "Shared" on the site everywhere; **Stop sharing** ends the tunnel and the link dies. Sharing a site that is off turns it on first.
+- Anyone with the link can open the site while it is shared; the app says so once.
+
+### 6.9 Database viewer
+
+Rust side talks to the local MariaDB (e.g. `sqlx`), parameterised queries only, identifiers quoted. Edits update by primary key. Only the app's own local MariaDB, no remote connections *(my call)*.
+
+### 6.10 Self-update
+
+- **GitHub Actions** on every push to `main`: build the Windows installer with Tauri, sign the update with the **Tauri updater key** (private key stored as a GitHub secret, public key built into the app), publish a GitHub **release** (tag `build-<run number>`) with the installer and a `latest.json` that carries version, date and the commit subjects since the previous build.
+- The repo is **private**, so the app needs a **read-only GitHub token** (fine-grained, this repo only, "Contents: read") pasted once in Settings, stored in Windows Credential Manager *(my call)*. Downloads go through the GitHub API with that token.
+- The app checks on start and hourly *(my call)*; shows "New version available" with the commit subjects; **Update** stops everything cleanly, installs, restarts, and the sites that were on come back on.
+- Version number: `0.1.<run number>` so every build is newer than the last *(my call)*.
+- Data and settings live outside the install folder and survive updates.
+
+### 6.11 Files and data
+
+- App installed per user (Tauri NSIS installer, no admin).
+- Data in `%LOCALAPPDATA%\locaDev\`: `bin\` (shims), `tools\` (PHP versions, Node, nginx, …), `data\` (MariaDB, Meilisearch, Mailpit), `certs\`, `logs\`, `config.json` (sites, settings), `path-backups\`.
+- Settings and sites in one JSON file *(my call: no database needed for a single-user desktop app)*.
+
+## 7. Security
+
+- Everything listens on `127.0.0.1` only.
+- The **"Turn on" button** on the off page calls the app. Any website the owner visits could also try to call a local address, so the control endpoint: accepts only requests whose `Origin` is `https://<site>.bas` of a known site, only does "turn this site on", and needs a token embedded in the off page. All other control goes through Tauri's own app channel, never over HTTP.
+- The elevated hosts helper accepts no paths or text from outside: it reads the site list from the app's own config and writes only the managed block.
+- Never build shell command strings: `std::process::Command` with argument lists (vpsManager rule).
+- The GitHub token is never logged or shown again after saving.
+- Shared sites are public while shared; nothing else is reachable through the tunnel.
+
+## 8. Performance budgets *(my call)*
+
+- App idle (window closed or minimised, no sites on): < 60 MB RAM, ~0% CPU. nginx + Mailpit idle: < 30 MB together.
+- UI feels instant; turning a site on shows progress within 100 ms.
+
+## 9. Testing
+
+- Rust unit tests for: hosts block rewrite, nginx template rendering, `composer.json` dev-script parsing, `.env` reading, PATH snapshot/restore, version comparison.
+- Frontend: same checks as vpsManager (`npm run check`, `npm run build`, vitest).
+- CI on GitHub Actions (Windows runner) runs tests and builds the release on `main`.
+- The owner tests by updating through the app's own update button.
+
+## 10. Milestones (owner agreed order)
+
+1. **M1 Foundation**: Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update + GitHub Actions release pipeline**, first-run download of tools.
+2. **M2 Laravel workflow**: New Laravel site, turning on runs `composer dev` parts minus `artisan serve`, Vite over HTTPS, services from `.env` (MariaDB, Meilisearch; Mailpit always), Open terminal here, Open in PhpStorm, site details with live output.
+3. **M3 Share to phone**: cloudflared tunnel, QR code, working styles on the phone.
+4. **M4 Dashboard + Databases**: CPU/RAM per service and site, history graph; table viewer and row editor.
+5. **M5 Tools + Settings**: PHP manager (versions, extensions, `php.ini`, per-site PHP), detecting existing tools, PATH switch + Restore, Settings page, full Appearance page and alternative page layouts.
+6. **M6 Other project types**: plain PHP, WordPress, Node.
+
+Each milestone gets its own plan before work starts and ends usable and testable through self-update.
+
+## 11. Open questions (owner to answer)
+
+1. **Closing the window**: keep running in the system tray (sites that are on stay on), or stop everything and exit?
+2. **Sharing the look with vpsManager**: copy vpsManager's UI and appearance code into locaDev (simple; the two drift apart over time), or one shared package both repos use (a change to the look shows up in both; more setup)?
+
+## 12. Decisions made by Claude (owner may override)
+
+Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; token in Credential Manager; hourly update check; version `0.1.<run>`; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
+
+## 13. Left to the builder
+
+- mkcert vs `rcgen` for the local CA (must work in Chrome, Edge and Firefox).
+- The exact way the shared page gets its assets (§6.8), within the stated rules.
+- Confirming the Vite HTTPS env vars against the current laravel-vite-plugin.
+- Download URLs, pinned versions and checksums of the bundled tools.
+- Crate choices (process/Job Object handling, `sysinfo`, `sqlx`, Tauri plugins), within vpsManager's conventions.
