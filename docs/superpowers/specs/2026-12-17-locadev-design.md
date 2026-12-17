@@ -119,7 +119,11 @@ Database list → table list → rows grid. Paging (50 rows), sort by column, se
 
 Installed versions (app's own) and versions **found on PATH** (e.g. "PHP 8.2 in C:\php", shown but not managed). Install/remove versions, default version, extensions on/off per version, a few common `php.ini` settings (memory limit, upload size, max execution time) plus "Edit php.ini". The **PATH switch** and **Restore** live here too (they cover PHP, Composer and Node).
 
-### 5.7 Settings
+### 5.7 System tray (owner, 2026-12-17)
+
+Closing the window **keeps the app running in the system tray**; sites that are on stay on. The tray icon shows whether anything is on and has a menu: open the window, the sites that are on (click to turn off), turn everything off, **Quit**. Quit stops everything cleanly (§6.1) and exits. A one-time notice the first time the window is closed says the app is still running in the tray *(my call)*.
+
+### 5.8 Settings
 
 Default PHP version, projects folder for new sites (default `%USERPROFILE%\Sites` *(my call)*), GitHub token for updates, update check, start with Windows (off by default *(my call)*), ports, data folder location (read-only), open logs folder.
 
@@ -252,8 +256,7 @@ Each milestone gets its own plan before work starts and ends usable and testable
 
 ## 11. Open questions (owner to answer)
 
-1. **Closing the window**: keep running in the system tray (sites that are on stay on), or stop everything and exit?
-2. **Sharing the look with vpsManager**: copy vpsManager's UI and appearance code into locaDev (simple; the two drift apart over time), or one shared package both repos use (a change to the look shows up in both; more setup)?
+1. **Sharing the look with vpsManager**: copy vpsManager's UI and appearance code into locaDev (simple; the two drift apart over time), or one shared package both repos use (a change to the look shows up in both; more setup)?
 
 ## 12. Decisions made by Claude (owner may override)
 
