@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod control;
+pub mod devscript;
 pub mod env;
 pub mod hosts;
 pub mod hosts_file;
