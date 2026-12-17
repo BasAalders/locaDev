@@ -5,6 +5,7 @@ mod commands;
 mod control_server;
 mod effects;
 pub mod hosts_helper;
+mod install;
 mod open;
 mod setup;
 mod sys;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub startup_error: Mutex<Option<String>>,
     /// Problems at start that don't stop the app, shown on the Sites page.
     pub warnings: Mutex<Vec<String>>,
+    /// The last Install run per site.
+    pub installs: install::Installs,
 }
 
 fn job_warning(e: &str) -> String {
@@ -82,6 +85,7 @@ pub fn run() {
                 sites: sites.clone(),
                 startup_error: Mutex::new(None),
                 warnings: Mutex::new(job_problem.into_iter().collect()),
+                installs: Default::default(),
             });
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {
@@ -127,6 +131,9 @@ pub fn run() {
             commands::run_setup,
             commands::start_services,
             commands::list_sites,
+            commands::site_details,
+            commands::site_output,
+            commands::install_deps,
             commands::add_site,
             commands::add_sites,
             commands::remove_site,

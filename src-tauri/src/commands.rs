@@ -1,9 +1,16 @@
 //! Tauri commands the window calls. Errors are plain sentences for the owner.
 
 use crate::{AppState, setup, tray};
+use locadev_core::config::Site;
+use locadev_core::devscript::{DevPlan, Install, dev_proc_name};
+use locadev_core::logtail::read_from;
 use locadev_core::names::NameError;
+use locadev_core::paths::DataDirs;
+use locadev_core::project::inspect;
+use locadev_core::services::proc_name;
 use locadev_core::setup::missing_parts;
 use locadev_core::sites::SiteError;
+use locadev_core::supervisor::{ProcState, ProcStatus};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -15,6 +22,8 @@ pub struct SiteView {
     pub path: String,
     pub php: String,
     pub on: bool,
+    /// The services its `.env` asks for ("MariaDB", "Meilisearch").
+    pub services: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -68,9 +77,190 @@ pub fn to_add_error(e: SiteError) -> AddError {
     }
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ServiceView {
+    pub label: String,
+    pub running: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ProcView {
+    pub name: String,
+    /// "running", "crashed" or "stopped".
+    pub state: String,
+    pub last_lines: Vec<String>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct InstallView {
+    pub which: Install,
+    pub running: bool,
+    pub ok: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct SiteDetails {
+    pub name: String,
+    pub url: String,
+    pub path: String,
+    pub php: String,
+    pub on: bool,
+    pub env_found: bool,
+    pub services: Vec<ServiceView>,
+    pub procs: Vec<ProcView>,
+    /// Commands not run and `.env` settings not acted on, with why.
+    pub skipped: Vec<String>,
+    /// Dev processes that could not start at the last turn-on.
+    pub start_errors: Vec<String>,
+    pub missing_vendor: bool,
+    pub missing_node_modules: bool,
+    pub install: Option<InstallView>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct OutputChunk {
+    pub text: String,
+    pub offset: u64,
+}
+
+/// The log file behind an output tab. Only the site's own process names,
+/// `logs` and `install`: a tab never becomes a free path.
+pub fn tab_path(
+    dirs: &DataDirs,
+    site: &Site,
+    plan: &DevPlan,
+    tab: &str,
+) -> Result<PathBuf, String> {
+    match tab {
+        "logs" => Ok(site.path.join("storage").join("logs").join("laravel.log")),
+        "install" => Ok(dirs.site_logs(&site.name).join("install.log")),
+        _ if plan.procs.iter().any(|p| p.name == tab) => {
+            Ok(dirs.site_logs(&site.name).join(format!("{tab}.log")))
+        }
+        _ => Err(format!("{} has no output called {tab}", site.name)),
+    }
+}
+
+/// Each planned dev process with its state in the supervisor.
+pub fn proc_views(site: &str, plan: &DevPlan, status: &[ProcStatus]) -> Vec<ProcView> {
+    plan.procs
+        .iter()
+        .map(|p| {
+            let full = dev_proc_name(site, &p.name);
+            let (state, last_lines) = match status.iter().find(|s| s.name == full).map(|s| &s.state)
+            {
+                Some(ProcState::Running { .. }) => ("running", vec![]),
+                Some(ProcState::Crashed { last_lines }) => ("crashed", last_lines.clone()),
+                Some(ProcState::Stopped) | None => ("stopped", vec![]),
+            };
+            ProcView {
+                name: p.name.clone(),
+                state: state.into(),
+                last_lines,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locadev_core::devscript::{DevProc, Program};
+
+    fn plan() -> DevPlan {
+        let p = |n: &str| DevProc {
+            name: n.into(),
+            program: Program::Php,
+            args: vec![],
+        };
+        DevPlan {
+            procs: vec![p("queue"), p("vite"), p("reverb")],
+            skipped: vec![],
+            fallback: false,
+        }
+    }
+
+    fn site() -> Site {
+        Site {
+            name: "shop".into(),
+            path: PathBuf::from("/sites/shop"),
+            php: "8.4".into(),
+            token: "t".into(),
+        }
+    }
+
+    #[test]
+    fn output_tab_must_be_a_known_process() {
+        let d = DataDirs::new("/data".into());
+        for bad in ["../../etc", "", "queue/../../x", "Vite", "all"] {
+            assert!(tab_path(&d, &site(), &plan(), bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            tab_path(&d, &site(), &plan(), "vite").unwrap(),
+            d.site_logs("shop").join("vite.log")
+        );
+        assert_eq!(
+            tab_path(&d, &site(), &plan(), "logs").unwrap(),
+            PathBuf::from("/sites/shop/storage/logs/laravel.log")
+        );
+        assert_eq!(
+            tab_path(&d, &site(), &plan(), "install").unwrap(),
+            d.site_logs("shop").join("install.log")
+        );
+    }
+
+    #[test]
+    fn proc_view_states_map_to_words() {
+        let status = vec![
+            ProcStatus {
+                name: "site:shop:queue".into(),
+                state: ProcState::Running { pid: 7 },
+            },
+            ProcStatus {
+                name: "site:shop:vite".into(),
+                state: ProcState::Crashed {
+                    last_lines: vec!["Cannot find module vite".into()],
+                },
+            },
+            ProcStatus {
+                name: "site:blog:reverb".into(),
+                state: ProcState::Running { pid: 8 },
+            },
+        ];
+        assert_eq!(
+            proc_views("shop", &plan(), &status),
+            vec![
+                ProcView {
+                    name: "queue".into(),
+                    state: "running".into(),
+                    last_lines: vec![]
+                },
+                ProcView {
+                    name: "vite".into(),
+                    state: "crashed".into(),
+                    last_lines: vec!["Cannot find module vite".into()]
+                },
+                ProcView {
+                    name: "reverb".into(),
+                    state: "stopped".into(),
+                    last_lines: vec![]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn install_view_serializes_for_the_window() {
+        let v = InstallView {
+            which: Install::Npm,
+            running: false,
+            ok: Some(true),
+        };
+        assert_eq!(
+            serde_json::to_value(v).unwrap(),
+            serde_json::json!({ "which": "npm", "running": false, "ok": true })
+        );
+    }
 
     #[test]
     fn batch_results_match_the_frontend_kinds() {
@@ -212,10 +402,99 @@ pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
                 path: s.path.display().to_string(),
                 php: s.php.clone(),
                 on: sites.on.contains(&s.name),
+                services: inspect(&s.path)
+                    .needs
+                    .services
+                    .iter()
+                    .map(|v| v.label().to_string())
+                    .collect(),
             })
             .collect()
     })
     .await
+}
+
+#[tauri::command]
+pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, String> {
+    read_sites(app, move |state, sites| {
+        let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        let info = inspect(&site.path);
+        let status = sites.effects.sup.status();
+        let running = |n: &str| {
+            status
+                .iter()
+                .any(|p| p.name == n && matches!(p.state, ProcState::Running { .. }))
+        };
+        let mut skipped = info.dev.skipped.clone();
+        skipped.extend(info.needs.notes.iter().cloned());
+        Ok(SiteDetails {
+            name: site.name.clone(),
+            url: format!("https://{}.bas", site.name),
+            path: site.path.display().to_string(),
+            php: site.php.clone(),
+            on: sites.on.contains(&site.name),
+            env_found: info.env_found,
+            services: info
+                .needs
+                .services
+                .iter()
+                .map(|s| ServiceView {
+                    label: s.label().into(),
+                    running: running(proc_name(*s)),
+                })
+                .collect(),
+            procs: proc_views(&site.name, &info.dev, &status),
+            skipped,
+            start_errors: sites
+                .dev_errors
+                .get(&site.name)
+                .cloned()
+                .unwrap_or_default(),
+            missing_vendor: info.missing_vendor,
+            missing_node_modules: info.missing_node_modules,
+            install: state.installs.lock().unwrap().get(&site.name).cloned(),
+        })
+    })
+    .await
+}
+
+/// Output of one tab from `offset` on (whole lines; at most 64 KB at a time).
+#[tauri::command]
+pub async fn site_output(
+    app: AppHandle,
+    name: String,
+    tab: String,
+    offset: u64,
+) -> Result<OutputChunk, String> {
+    let path = read_sites(app, move |_, sites| {
+        let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        tab_path(&sites.dirs, site, &inspect(&site.path).dev, &tab)
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (text, offset) = read_from(&path, offset, 64 * 1024);
+        OutputChunk { text, offset }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// `composer install` or `npm install` for a site, on its own thread.
+#[tauri::command]
+pub async fn install_deps(app: AppHandle, name: String, which: Install) -> Result<(), String> {
+    let app2 = app.clone();
+    let job = read_sites(app, move |state, sites| {
+        let site = sites
+            .cfg
+            .site(&name)
+            .ok_or("there is no such site")?
+            .clone();
+        crate::install::begin(&state.installs, &site.name, which)?;
+        Ok::<_, String>((sites.dirs.clone(), site))
+    })
+    .await?;
+    std::thread::spawn(move || crate::install::run(&app2, job.0, job.1, which));
+    Ok(())
 }
 
 #[tauri::command]
