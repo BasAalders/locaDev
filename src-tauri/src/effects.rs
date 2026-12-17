@@ -437,6 +437,7 @@ mod tests {
 
     #[test]
     fn wait_for_port_sees_a_listener() {
+        let _ports = ports_lock();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         wait_for_port(port, || true, Duration::from_secs(2)).unwrap();
@@ -444,6 +445,8 @@ mod tests {
 
     #[test]
     fn wait_for_port_fails_when_the_process_dies() {
+        // Another test asking for a free port could get this one once it is freed.
+        let _ports = ports_lock();
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
@@ -458,6 +461,7 @@ mod tests {
 
     #[test]
     fn wait_for_port_gives_up_after_the_timeout() {
+        let _ports = ports_lock();
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
