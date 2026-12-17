@@ -1,7 +1,7 @@
 # locaDev — design
 
 Status: **approved by the owner 2026-12-17.** Worked out with the owner in a brainstorm on 2026-12-15/17.
-Changed 2026-12-17 (owner's choice): self-update **builds on the owner's PC**, like vpsManager builds on its server, instead of GitHub Actions releases, so it costs no Actions minutes (§6.10).
+Changed 2026-12-17 (owner's choices): M2 split into M2a/M2b and the New Laravel site dialog offers starter kit, tests and Meilisearch (§6.5, §10, §13a); self-update **builds on the owner's PC**, like vpsManager builds on its server, instead of GitHub Actions releases, so it costs no Actions minutes (§6.10).
 Mockups of the main window: https://claude.ai/artifact/SVyAcGhmJ8hMTNE9pdqbH8 (three options; the owner liked all three).
 Everything marked *(my call)* is Claude's and the owner can override it. Everything else is the owner's.
 
@@ -153,7 +153,7 @@ Default PHP version, projects folder for new sites (default `%USERPROFILE%\Sites
 1. Read `composer.json` → `scripts.dev`. Laravel's default runs `npx concurrently` with `php artisan serve`, `php artisan queue:listen`, `php artisan pail`, `npm run dev`.
 2. Parse the commands from it; **drop the one that runs `artisan serve`**; run each remaining one as its **own tracked process** (so the dashboard can show each one, and the details view has a tab per process). If the script can't be understood, fall back to the defaults: queue listener, log viewer, `npm run dev` *(my call)*.
 3. **Log viewer on Windows**: `artisan pail` needs the `pcntl` extension, which does not exist on Windows. The app shows `storage/logs/laravel.log` live itself instead of running pail *(my call)*.
-4. **Vite and HTTPS**: the site is `https://<name>.bas`, but Vite's dev server is `http://localhost:5173`, which the browser blocks on an HTTPS page (mixed content). The app starts Vite with the site's certificate so it serves HTTPS on the site's name (laravel-vite-plugin reads `VITE_DEV_SERVER_KEY` / `VITE_DEV_SERVER_CERT`; builder to confirm against the current plugin). No change to the project's files.
+4. **Vite and HTTPS**: the site is `https://<name>.bas`, but Vite's dev server is `http://localhost:5173`, which the browser blocks on an HTTPS page (mixed content). The app starts Vite with the site's certificate so it serves HTTPS on the site's name. **Confirmed against laravel-vite-plugin 3.2.1:** it reads `VITE_DEV_SERVER_KEY` / `VITE_DEV_SERVER_CERT` through Vite's `loadEnv`, which also takes the process environment, and takes the host from `APP_URL`. So the app sets these three in the **environment of the Vite process only** (`APP_URL=https://<name>.bas` too, so an existing project whose `.env` says `http://localhost` still gets the right host). No change to the project's files. A project with `detectTls`/`valetTls` set and a Herd/Valet folder on the PC gets Herd's settings instead; the details view shows Vite's own error in that case.
 5. Several sites can be on at once; Vite picks the next free port itself.
 8. When the app starts, **every site starts off** (off by default), except right after a self-update, which brings back the sites that were on *(my call)*.
 6. Start the services the site's `.env` asks for (§6.4), then the PHP pool for its version, then reload nginx so it serves the site instead of the "off" page.
@@ -172,9 +172,33 @@ Turning off reverses it. Services stop when no site that is on uses them.
 
 All bound to `127.0.0.1`. Data under the app's data folder.
 
+**Existing projects and the database** *(my call, M2)*: when a site that uses MariaDB turns on, the app makes sure the database named in its `.env` (`DB_DATABASE`) exists, and, if `DB_USERNAME` is not `root`, that this user exists with the `.env` password and rights on that database only. It never drops or changes existing data, and never writes the project's `.env`. So a project copied from elsewhere (e.g. `sail` / `password`) works without editing.
+
+**Mail** *(my call, M2)*: the Mail item in the nav shows Mailpit's own inbox (`http://127.0.0.1:8025`) inside the app's window; if the window can't embed it, the page offers to open it in the browser.
+
 ### 6.5 New Laravel site
 
-Asks for a name (becomes the folder and the `.bas` name) and the PHP version. Then, in the projects folder: `composer create-project laravel/laravel <name>` with the app's PHP and Composer, then fill in `.env`: `APP_URL=https://<name>.bas`, `DB_CONNECTION=mysql` with a new database `<name>` on the local MariaDB (new Laravel projects default to SQLite; the owner wants MySQL), `MAIL_*` pointing at Mailpit. Then `npm install`, migrations, add the site (one UAC prompt for the hosts file). Shows progress with live output. Optional starter kits / Meilisearch / Scout: **later** *(my call; ask the owner)*.
+Changed 2026-12-17 (owner's choice): the dialog offers choices.
+
+```
+New Laravel site
+  Name          [ shop        ]   → https://shop.bas
+  PHP version   [ 8.4 ▾ ]
+  Starter kit   (•) None  ( ) React  ( ) Vue  ( ) Svelte  ( ) Livewire
+  Tests         (•) Pest  ( ) PHPUnit
+  [ ] Search with Meilisearch (adds Laravel Scout)
+                                   [Cancel]  [Create]
+```
+
+- **Name** becomes the folder in the projects folder and the `.bas` name (same name rules and clash check as Add folder). **PHP version**: the app's installed versions, default the default version.
+- **Starter kit**: *None* = `laravel/laravel`. The others = Laravel's official starter kits (`laravel/react-starter-kit`, `laravel/vue-starter-kit`, `laravel/svelte-starter-kit`, `laravel/livewire-starter-kit`, all on Packagist on 2026-12-17) with **Laravel's built-in login**. The WorkOS login variant is left out (needs an outside account) *(my call)*. The project is made with `composer create-project` and the same package and options Laravel's own installer uses at build time (the kits' Packagist tags are old, the installer takes their current code) — builder to confirm against the current `laravel/installer`.
+- **Tests**: Pest or PHPUnit, done the way Laravel's installer does it (today the skeleton and kits ship PHPUnit; choosing Pest swaps it in like the installer's Pest step).
+- **Search with Meilisearch**: `composer require laravel/scout meilisearch/meilisearch-php` (plus the HTTP client package Scout's docs name), publish Scout's config, and `SCOUT_DRIVER=meilisearch`, `MEILISEARCH_HOST=http://127.0.0.1:7700` in `.env`. The site then starts Meilisearch when it is on (§6.4).
+- **Always**: `.env` gets `APP_URL=https://<name>.bas`, `DB_CONNECTION=mysql` with a new database `<name>` on the local MariaDB (new projects default to SQLite; the owner wants MySQL; `root`, no password, `127.0.0.1:3306`), `MAIL_MAILER=smtp`, `MAIL_HOST=127.0.0.1`, `MAIL_PORT=1025`. MariaDB is started for this. Then `npm install`, `npm run build` (so the site works before Vite runs), `php artisan migrate`, then the site is added like Add folder (one UAC prompt) and left **off**.
+- **Progress**: a step list (Create project · Tests · Scout · Database · npm install · Build · Migrate · Add site) with the live output of the running step. Cancel stops the running step.
+- **Failure**: the step that failed is marked with its output. The folder is kept (it may hold useful work) and the app offers **Delete folder** or **Add as site anyway** *(my call)*. A folder that already exists is refused before anything runs.
+- Not offered *(owner agreed)*: SQLite instead of MySQL, starting the site as on.
+- Uses only the app's own PHP, Composer and Node, with the site's PHP version.
 
 ### 6.6 The family look (shared with vpsManager)
 
@@ -261,7 +285,9 @@ Like vpsManager's server update: fetch the new commits, build them, swap the pro
 ## 10. Milestones (owner agreed order)
 
 1. **M1 Foundation**: step 0, the shared look package extracted from vpsManager (§6.6); then the Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update that builds on the PC**, first-run download of tools.
-2. **M2 Laravel workflow**: New Laravel site, turning on runs `composer dev` parts minus `artisan serve`, Vite over HTTPS, services from `.env` (MariaDB, Meilisearch; Mailpit always), Open terminal here, Open in PhpStorm, site details with live output.
+2. **M2 Laravel workflow**, in two parts *(my call, owner agreed 2026-12-17)*, each ending usable through self-update:
+   - **M2a Sites that run**: tool downloads for Composer, Node, MariaDB, Meilisearch and Mailpit; services from `.env` (MariaDB, Meilisearch; Mailpit always, Mail in the nav); turning on runs `composer dev` parts minus `artisan serve`, Vite over HTTPS, the app's own log view; Install button for missing `vendor`/`node_modules`; site details with its processes and live output.
+   - **M2b New site and shortcuts**: New Laravel site with its choices (§6.5), Open terminal here, Open in PhpStorm.
 3. **M3 Share to phone**: cloudflared tunnel, QR code, working styles on the phone.
 4. **M4 Dashboard + Databases**: CPU/RAM per service and site, history graph; table viewer and row editor.
 5. **M5 Tools + Settings**: PHP manager (versions, extensions, `php.ini`, per-site PHP), detecting existing tools, PATH switch + Restore, Settings page, full Appearance page and alternative page layouts.
@@ -276,6 +302,19 @@ None. Both answered on 2026-12-17: closing keeps the app in the tray (§5.7); th
 ## 12. Decisions made by Claude (owner may override)
 
 Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
+
+## 13a. M2 approaches
+
+| | New Laravel site | Trade-off |
+|---|---|---|
+| **A (chosen, my call)** | `composer create-project` with the package the installer would pick, then the app's own steps | Only the app's own PHP and Composer; no extra global tool; each step is the app's, so progress and failures are exact. Has to follow the installer when Laravel changes it. |
+| B | Install `laravel/installer` and run `laravel new` | Always current; but its questions are interactive, it is one more tool on PATH, and progress is one long output. |
+| C | The app's own project template | Drifts from Laravel at once. Dropped. |
+
+| | Vite over HTTPS | Trade-off |
+|---|---|---|
+| **A (chosen, design)** | Site certificate given to Vite through environment variables | No project change; Vite serves `https://<name>.bas:5173`. |
+| B | nginx proxies Vite under the site's own address | Works with any Vite setup, but needs WebSocket proxying and a path per site; only worth it if A fails. |
 
 ## 13. Left to the builder
 
