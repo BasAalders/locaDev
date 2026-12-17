@@ -23,6 +23,11 @@ pub enum Part {
     NginxConfig,
     /// The local CA is made and trusted by Windows (`mkcert -install` succeeded).
     Ca,
+    Composer,
+    Node,
+    MariaDb,
+    Meilisearch,
+    Mailpit,
 }
 
 /// Written after `mkcert -install` succeeds.
@@ -64,6 +69,27 @@ pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
     }
     if !ca_marker(dirs).is_file() {
         out.push(Part::Ca);
+    }
+    let tools = [
+        (Part::Composer, dirs.tool("composer").join("composer.phar")),
+        (Part::Node, dirs.tool("node").join(exe_name("node"))),
+        (
+            Part::MariaDb,
+            dirs.tool("mariadb").join("bin").join(exe_name("mariadbd")),
+        ),
+        (
+            Part::Meilisearch,
+            dirs.tool("meilisearch").join(exe_name("meilisearch")),
+        ),
+        (
+            Part::Mailpit,
+            dirs.tool("mailpit").join(exe_name("mailpit")),
+        ),
+    ];
+    for (part, file) in tools {
+        if !file.is_file() {
+            out.push(part);
+        }
     }
     out
 }
@@ -215,9 +241,19 @@ mod tests {
                 Part::Mkcert,
                 Part::Php("8.4".into()),
                 Part::NginxConfig,
-                Part::Ca
+                Part::Ca,
+                Part::Composer,
+                Part::Node,
+                Part::MariaDb,
+                Part::Meilisearch,
+                Part::Mailpit
             ]
         );
+        touch(&d.tool("composer").join("composer.phar"));
+        touch(&d.tool("node").join(exe_name("node")));
+        touch(&d.tool("mariadb").join("bin").join(exe_name("mariadbd")));
+        touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
+        touch(&d.tool("mailpit").join(exe_name("mailpit")));
         touch(&d.tools().join("nginx").join(exe_name("nginx")));
         touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
         touch(&d.php("8.4").join(exe_name("php-cgi")));
@@ -229,6 +265,40 @@ mod tests {
         );
         touch(&ca_marker(&d));
         assert!(missing_parts(&d, "8.4").is_empty());
+    }
+
+    #[test]
+    fn missing_parts_lists_the_m2a_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        touch(&d.tools().join("nginx").join(exe_name("nginx")));
+        touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
+        touch(&d.php("8.4").join(exe_name("php-cgi")));
+        touch(&d.nginx_prefix().join("conf/nginx.conf"));
+        touch(&ca_marker(&d));
+        assert_eq!(
+            missing_parts(&d, "8.4"),
+            vec![
+                Part::Composer,
+                Part::Node,
+                Part::MariaDb,
+                Part::Meilisearch,
+                Part::Mailpit
+            ]
+        );
+        touch(&d.tool("composer").join("composer.phar"));
+        touch(&d.tool("node").join(exe_name("node")));
+        touch(&d.tool("mariadb").join("bin").join(exe_name("mariadbd")));
+        touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
+        touch(&d.tool("mailpit").join(exe_name("mailpit")));
+        assert!(missing_parts(&d, "8.4").is_empty());
+    }
+
+    #[test]
+    fn data_dirs_for_tools_and_site_logs() {
+        let d = DataDirs::new("/data".into());
+        assert_eq!(d.tool("node"), d.tools().join("node"));
+        assert_eq!(d.site_logs("shop"), d.logs().join("sites").join("shop"));
     }
 
     #[test]

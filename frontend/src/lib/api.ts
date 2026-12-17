@@ -23,6 +23,8 @@ export interface PortInUse {
 
 export interface SetupStatus {
 	needed: boolean;
+	/** nginx itself is missing: the very first setup, not new tools after an update. */
+	first_run: boolean;
 	busy_ports: PortInUse[];
 	nginx_running: boolean;
 	error: string | null;

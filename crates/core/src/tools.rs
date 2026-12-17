@@ -1,4 +1,5 @@
-//! Tools locaDev downloads into its data folder: nginx, mkcert and PHP.
+//! Tools locaDev downloads into its data folder: nginx, mkcert, PHP,
+//! Composer, Node, MariaDB, Meilisearch and Mailpit.
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -18,7 +19,7 @@ pub struct ToolSpec {
     pub kind: ToolKind,
 }
 
-/// nginx and mkcert, at pinned versions and checksums.
+/// Every tool but PHP, at pinned versions and checksums.
 pub fn pinned_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
@@ -41,6 +42,68 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             ),
             kind: ToolKind::Exe {
                 file_name: "mkcert.exe",
+            },
+        },
+        ToolSpec {
+            id: "composer",
+            version: "2.11.4".into(),
+            url: "https://github.com/composer/composer/releases/download/2.11.4/composer.phar"
+                .into(),
+            // Hashed here: the release has no checksum file.
+            sha256: Some(
+                "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de".into(),
+            ),
+            kind: ToolKind::Exe {
+                file_name: "composer.phar",
+            },
+        },
+        ToolSpec {
+            id: "node",
+            version: "v26.15.1".into(),
+            url: "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip".into(),
+            // From nodejs.org's SHASUMS256.txt.
+            sha256: Some(
+                "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e".into(),
+            ),
+            kind: ToolKind::Zip {
+                strip_top_dir: true,
+            },
+        },
+        ToolSpec {
+            id: "mariadb",
+            version: "12.3.4".into(),
+            url: "https://archive.mariadb.org/mariadb-12.3.4/winx64-packages/mariadb-12.3.4-winx64.zip"
+                .into(),
+            // archive.mariadb.org is blocked in the build session: not pinned yet.
+            sha256: None,
+            kind: ToolKind::Zip {
+                strip_top_dir: true,
+            },
+        },
+        ToolSpec {
+            id: "meilisearch",
+            version: "v1.60.2".into(),
+            url: "https://github.com/meilisearch/meilisearch/releases/download/v1.60.2/meilisearch-windows-amd64.exe"
+                .into(),
+            // Hashed here: the release has no checksum file.
+            sha256: Some(
+                "30420749cf7b1f571f8225a56288871b8c33e2b7fb7e7f36ef2c138880c7e12f".into(),
+            ),
+            kind: ToolKind::Exe {
+                file_name: "meilisearch.exe",
+            },
+        },
+        ToolSpec {
+            id: "mailpit",
+            version: "v1.35.1".into(),
+            url: "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-windows-amd64.zip"
+                .into(),
+            // Hashed here: the release has no checksum file.
+            sha256: Some(
+                "9d2c3cff5066130b4ec441a6d4e8bc53bc291ad9eaaab640ae120f912d708d27".into(),
+            ),
+            kind: ToolKind::Zip {
+                strip_top_dir: false,
             },
         },
     ]
@@ -212,6 +275,40 @@ mod tests {
         assert_eq!(
             mkcert.sha256.as_deref(),
             Some("d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398")
+        );
+    }
+
+    #[test]
+    fn pinned_tools_cover_m2a() {
+        let t = pinned_tools();
+        for id in [
+            "nginx",
+            "mkcert",
+            "composer",
+            "node",
+            "mariadb",
+            "meilisearch",
+            "mailpit",
+        ] {
+            let s = t
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(s.url.starts_with("https://"), "{id}");
+        }
+        let node = t.iter().find(|t| t.id == "node").unwrap();
+        assert!(node.url.contains("win-x64.zip"));
+        assert_eq!(
+            node.kind,
+            ToolKind::Zip {
+                strip_top_dir: true
+            }
+        );
+        assert_eq!(
+            t.iter().find(|t| t.id == "composer").unwrap().kind,
+            ToolKind::Exe {
+                file_name: "composer.phar"
+            }
         );
     }
 

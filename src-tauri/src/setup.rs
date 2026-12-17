@@ -31,6 +31,8 @@ pub struct PortInUse {
 #[derive(Serialize)]
 pub struct SetupStatus {
     pub needed: bool,
+    /// nginx itself is missing: the very first setup, not new tools after an update.
+    pub first_run: bool,
     pub busy_ports: Vec<PortInUse>,
     pub nginx_running: bool,
     pub error: Option<String>,
@@ -97,6 +99,13 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
                 let spec = php_from_releases_json(&json, minor).map_err(|e| e.to_string())?;
                 downloads.push((format!("PHP {}", spec.version), spec, Some(minor.clone())));
             }
+            Part::Composer => downloads.push(("Composer".into(), pinned("composer"), None)),
+            Part::Node => downloads.push(("Node".into(), pinned("node"), None)),
+            Part::MariaDb => downloads.push(("MariaDB".into(), pinned("mariadb"), None)),
+            Part::Meilisearch => {
+                downloads.push(("Meilisearch".into(), pinned("meilisearch"), None))
+            }
+            Part::Mailpit => downloads.push(("Mailpit".into(), pinned("mailpit"), None)),
             Part::NginxConfig | Part::Ca => {}
         }
     }

@@ -51,6 +51,14 @@ impl DataDirs {
     pub fn source(&self) -> PathBuf {
         self.root.join("source")
     }
+    /// `tools\<id>`: where a downloaded tool lives.
+    pub fn tool(&self, id: &str) -> PathBuf {
+        self.tools().join(id)
+    }
+    /// `logs\sites\<site>`: each site's process logs.
+    pub fn site_logs(&self, site: &str) -> PathBuf {
+        self.logs().join("sites").join(site)
+    }
     pub fn php(&self, version: &str) -> PathBuf {
         self.tools().join("php").join(version)
     }

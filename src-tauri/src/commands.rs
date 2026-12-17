@@ -152,10 +152,13 @@ pub async fn get_settings(app: AppHandle) -> SettingsView {
 #[tauri::command]
 pub async fn setup_status(app: AppHandle) -> setup::SetupStatus {
     read_sites(app, |state, sites| {
-        let needed = !missing_parts(&sites.dirs, &sites.cfg.settings.default_php).is_empty();
+        let missing = missing_parts(&sites.dirs, &sites.cfg.settings.default_php);
+        let needed = !missing.is_empty();
+        let first_run = missing.contains(&locadev_core::setup::Part::Nginx);
         let nginx_running = sites.effects.nginx_running();
         setup::SetupStatus {
             needed,
+            first_run,
             busy_ports: if nginx_running {
                 vec![]
             } else {
