@@ -31,7 +31,7 @@
 		type Step
 	} from '$lib/api';
 	import { appendCapped } from '$lib/sites/details';
-	import { outcome, shownStep, stepWord } from '$lib/sites/newsite';
+	import { letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
 	import { errorMessage } from '$lib/sites/sites';
 
 	let view = $state<NewSiteView | null | undefined>(undefined);
@@ -121,8 +121,9 @@
 		return () => {
 			clearInterval(timer);
 			stops.forEach((s) => s());
-			// Leaving the page lets go of a finished job.
-			if (view && !view.running) void newSiteDismiss().catch(() => {});
+			// Leaving the page lets go of a finished job, unless its folder still
+			// waits for Delete or Add as site anyway (the Sites page shows it).
+			if (view && letGoOnLeave(view)) void newSiteDismiss().catch(() => {});
 		};
 	});
 </script>
@@ -197,14 +198,15 @@
 				{#if result === 'failed'}<p class="why">{view.error}</p>{/if}
 				<p>
 					{result === 'failed' ? 'Its output is below. ' : ''}{view.folder_exists
-						? `The folder ${view.target.folder} is kept. Delete it, or add it as a site as it is.`
+						? `The folder ${view.target.folder} is kept. Delete it, add it as a site as it is, or keep it as a folder.`
 						: 'Nothing was written: the folder was not made.'}
 				</p>
 				{#snippet action()}
 					{#if view?.folder_exists}
 						<div class="row">
-							<Button size="sm" variant="ghost" icon={Trash2} loading={busy === 'delete'} disabled={!!busy} onclick={() => (confirmDelete = true)}>Delete folder</Button>
-							<Button size="sm" icon={Plus} loading={busy === 'add'} disabled={!!busy} onclick={() => act('add', newSiteAddAnyway, "The site wasn't added")}>Add as site anyway</Button>
+							<Button size="sm" variant="ghost" onclick={() => leave('/')} disabled={!!busy || view.deleting}>Keep folder</Button>
+							<Button size="sm" variant="ghost" icon={Trash2} loading={busy === 'delete' || view.deleting} disabled={!!busy || view.deleting} onclick={() => (confirmDelete = true)}>Delete folder</Button>
+							<Button size="sm" icon={Plus} loading={busy === 'add'} disabled={!!busy || view.deleting} onclick={() => act('add', newSiteAddAnyway, "The site wasn't added")}>Add as site anyway</Button>
 						</div>
 					{:else}
 						<Button size="sm" onclick={() => leave('/')}>Go to Sites</Button>

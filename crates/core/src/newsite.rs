@@ -230,11 +230,19 @@ pub fn hook_cmds(composer_json: &str, folder: &Path) -> Result<Vec<Cmd>, String>
                 ));
             }
         };
+        let mut args = words[1..].to_vec();
+        // The job has no keyboard: an artisan command or Composer that asks
+        // (install:features asks which auth features) takes its defaults.
+        let asks = program == Program::Composer || args.first().is_some_and(|a| a == "artisan");
+        if asks && !args.iter().any(|a| a == "--no-interaction" || a == "-n") {
+            args.push("--no-interaction".into());
+        }
         out.push(Cmd {
             program,
-            args: words[1..].to_vec(),
+            args,
             cwd: folder.to_path_buf(),
-            env: Vec::new(),
+            // npm install and Build are steps of their own.
+            env: vec![("LARAVEL_INSTALLER_NO_NODE", "1")],
         });
     }
     Ok(out)
@@ -699,8 +707,9 @@ mod tests {
         }
         assert_eq!(fx.states, want);
         assert!(
-            fx.calls
-                .contains(&"run create artisan install:features --ansi".to_string())
+            fx.calls.contains(
+                &"run create artisan install:features --ansi --no-interaction".to_string()
+            )
         );
         assert!(fx.calls.contains(&"db shop:root:".to_string()));
         assert!(fx.calls.contains(&"add shop 8.3".to_string()));
@@ -989,10 +998,17 @@ mod tests {
         let c = hook_cmds(json, folder).unwrap();
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].program, Program::Php);
-        assert_eq!(c[0].args, s(&["artisan", "install:features", "--ansi"]));
+        // No keyboard behind the job: the kit's prompts take their defaults.
+        assert_eq!(
+            c[0].args,
+            s(&["artisan", "install:features", "--ansi", "--no-interaction"])
+        );
         assert_eq!(c[0].cwd, folder);
+        // npm install and Build are steps of their own.
+        assert_eq!(c[0].env, [("LARAVEL_INSTALLER_NO_NODE", "1")]);
         assert_eq!(c[1].program, Program::Composer);
-        assert_eq!(c[1].args, s(&["dump-autoload"]));
+        assert_eq!(c[1].args, s(&["dump-autoload", "--no-interaction"]));
+        assert_eq!(c[1].env, [("LARAVEL_INSTALLER_NO_NODE", "1")]);
 
         let bad = r#"{"extra":{"laravel":{"installer":{"post-create-project":["rm -rf x"]}}}}"#;
         let e = hook_cmds(bad, folder).unwrap_err();

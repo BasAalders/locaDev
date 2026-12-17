@@ -39,8 +39,10 @@ pub struct NewSiteView {
     pub error: Option<String>,
     pub added: bool,
     pub deleted: bool,
-    /// Whether the new folder is there (a failed Create may not have made it).
+    /// Whether this job made the new folder and it is still there (a failed
+    /// Create may not have made it, and a folder it didn't make is not its own).
     pub folder_exists: bool,
+    pub deleting: bool,
 }
 
 pub struct Job {
@@ -52,6 +54,11 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     pub added: bool,
     pub deleted: bool,
+    /// The folder appeared during Create project: this job made it, so it
+    /// may delete it.
+    pub made_folder: bool,
+    /// Delete folder is running (outside the job lock).
+    pub deleting: bool,
 }
 
 impl Job {
@@ -73,6 +80,8 @@ impl Job {
             cancel: Arc::new(AtomicBool::new(false)),
             added: false,
             deleted: false,
+            made_folder: false,
+            deleting: false,
         }
     }
 
@@ -84,7 +93,8 @@ impl Job {
             error: self.error.clone(),
             added: self.added,
             deleted: self.deleted,
-            folder_exists: self.target.folder.is_dir(),
+            folder_exists: self.made_folder && self.target.folder.is_dir(),
+            deleting: self.deleting,
         }
     }
 }
@@ -104,22 +114,39 @@ pub fn installed_php(dirs: &DataDirs) -> Vec<String> {
     out
 }
 
-/// Deletes the job's own folder, and only that: never while it runs, never
-/// once it was added as a site.
-pub fn delete_folder(job: &mut Job) -> Result<(), String> {
+/// Checks that the job may delete its folder and marks the delete as
+/// running: only a folder this job made, never while it runs or deletes,
+/// never once it is a site (`site_paths`: every configured site's folder).
+pub fn begin_delete(job: &mut Job, site_paths: &[PathBuf]) -> Result<PathBuf, String> {
     if job.running {
         return Err("The new site is still being made. Cancel it first.".into());
     }
-    if job.added {
-        return Err(format!(
-            "{} is a site now: remove it on the Sites page.",
-            job.target.name
-        ));
+    if job.deleting {
+        return Err("The folder is being deleted.".into());
     }
     if job.deleted {
         return Err("The folder was deleted already.".into());
     }
     let folder = &job.target.folder;
+    if job.added || site_paths.iter().any(|p| p.starts_with(folder)) {
+        return Err(format!(
+            "{} is a site now: remove it on the Sites page.",
+            job.target.name
+        ));
+    }
+    if !job.made_folder {
+        return Err(format!(
+            "locaDev did not make {}, so it does not delete it.",
+            folder.display()
+        ));
+    }
+    job.deleting = true;
+    Ok(folder.clone())
+}
+
+/// Deletes the folder `begin_delete` handed out. Slow (vendor, node_modules):
+/// called without the job lock.
+pub fn remove_folder(folder: &Path) -> Result<(), String> {
     if std::fs::remove_dir_all(folder).is_err() {
         // git and npm leave read-only files, which Windows will not delete.
         clear_read_only(folder);
@@ -130,8 +157,29 @@ pub fn delete_folder(job: &mut Job) -> Result<(), String> {
             ));
         }
     }
-    job.deleted = true;
     Ok(())
+}
+
+pub fn end_delete(job: &mut Job, ok: bool) {
+    job.deleting = false;
+    job.deleted |= ok;
+}
+
+/// Whether Add as site anyway may run now.
+pub fn begin_add_anyway(job: &Job) -> Result<(), String> {
+    if job.running || job.added || job.deleted || job.deleting {
+        return Err("This new site can't be added now.".into());
+    }
+    Ok(())
+}
+
+/// Adding saves the site before nginx reloads: a reload error still leaves a
+/// site. Returns (added, the error to show beside it).
+pub fn add_outcome(r: Result<(), String>, site_exists: bool) -> (bool, Option<String>) {
+    match r {
+        Ok(()) => (true, None),
+        Err(e) => (site_exists, Some(e)),
+    }
 }
 
 /// Makes everything under `dir` writable. Only the job's own new folder.
@@ -175,9 +223,23 @@ struct RealNewSite {
     php: String,
     cancel: Arc<AtomicBool>,
     base_path: OsString,
+    folder: PathBuf,
 }
 
 impl RealNewSite {
+    fn mark_made(&self) {
+        if let Some(job) = self
+            .app
+            .state::<AppState>()
+            .new_site
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            job.made_folder = true;
+        }
+    }
+
     fn with_sites<T>(
         &self,
         f: impl FnOnce(&mut locadev_core::sites::Sites<crate::effects::RealEffects>) -> T,
@@ -219,7 +281,14 @@ impl NewSiteEffects for RealNewSite {
             &self.base_path,
         );
         self.note(step, &format!("> {}", cmd.args.join(" ")));
-        run_to_end(&spec, &self.cancel)
+        // check() refused a folder that was there, and run() checks again right
+        // before Create: a folder that is there after create-project is the job's.
+        let was_there = self.folder.is_dir();
+        let r = run_to_end(&spec, &self.cancel);
+        if step == Step::Create && !was_there && self.folder.is_dir() {
+            self.mark_made();
+        }
+        r
     }
 
     fn note(&mut self, step: Step, text: &str) {
@@ -248,13 +317,24 @@ impl NewSiteEffects for RealNewSite {
     }
 
     fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String> {
-        let r = self
-            .with_sites(|s| s.add_new(&t.folder, &t.name, php))
-            .map(|_| ())
-            .map_err(|e| e.to_string());
+        let (added, err) = self.with_sites(|s| {
+            let r = s
+                .add_new(&t.folder, &t.name, php)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            add_outcome(r, s.cfg.site(&t.name).is_some())
+        });
         crate::tray::refresh(&self.app);
         let _ = self.app.emit("sites-changed", ());
-        r
+        match (added, err) {
+            (true, Some(e)) => {
+                // The site is saved; nginx's problem shows on the Sites page too.
+                self.note(Step::AddSite, &format!("locaDev: {e}"));
+                Ok(())
+            }
+            (_, Some(e)) => Err(e),
+            (_, None) => Ok(()),
+        }
     }
 }
 
@@ -283,6 +363,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Every configured site's folder.
+fn site_paths(app: &AppHandle) -> Vec<PathBuf> {
+    let (_, cfg) = dirs_and_cfg(app);
+    cfg.sites.into_iter().map(|s| s.path).collect()
 }
 
 fn dirs_and_cfg(app: &AppHandle) -> (DataDirs, locadev_core::config::Config) {
@@ -355,6 +441,7 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
         php: options.php.clone(),
         cancel: job.cancel.clone(),
         base_path: std::env::var_os("PATH").unwrap_or_default(),
+        folder: target.folder.clone(),
     };
     *slot = Some(job);
     drop(slot);
@@ -411,10 +498,23 @@ pub fn cancel_new_site(app: AppHandle) {
 pub async fn new_site_delete_folder(app: AppHandle) -> Result<(), String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let mut slot = state.new_site.lock().unwrap();
-        let job = slot.as_mut().ok_or("Nothing is being made.")?;
-        let r = delete_folder(job);
-        drop(slot);
+        let site_paths = site_paths(&app);
+        let folder = {
+            let mut slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
+            let job = slot.as_mut().ok_or("Nothing is being made.")?;
+            begin_delete(job, &site_paths)?
+        };
+        changed(&app);
+        // Not under the job lock: the window's status calls must not wait for it.
+        let r = remove_folder(&folder);
+        if let Some(job) = state
+            .new_site
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            end_delete(job, r.is_ok());
+        }
         changed(&app);
         r
     })
@@ -426,28 +526,32 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let (target, php) = {
-            let slot = state.new_site.lock().unwrap();
+            let slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
             let job = slot.as_ref().ok_or("Nothing is being made.")?;
-            if job.running || job.added || job.deleted {
-                return Err("This new site can't be added now.".to_string());
-            }
+            begin_add_anyway(job)?;
             (job.target.clone(), job.options.php.clone())
         };
         if !target.folder.is_dir() {
             return Err(format!("{} is not there any more", target.folder.display()));
         }
-        let r = {
+        let (added, err) = {
             let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-            sites
+            let r = sites
                 .add_new(&target.folder, &target.name, &php)
                 .map(|_| ())
-        }
-        .map_err(|e| e.to_string());
-        if r.is_ok()
-            && let Some(job) = state.new_site.lock().unwrap().as_mut()
+                .map_err(|e| e.to_string());
+            add_outcome(r, sites.cfg.site(&target.name).is_some())
+        };
+        if added
+            && let Some(job) = state
+                .new_site
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_mut()
         {
             job.added = true;
         }
+        let r = err.map_or(Ok(()), Err);
         crate::tray::refresh(&app);
         let _ = app.emit("sites-changed", ());
         changed(&app);
@@ -460,7 +564,7 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
 pub fn new_site_dismiss(app: AppHandle) {
     let state = app.state::<AppState>();
     let mut slot = state.new_site.lock().unwrap();
-    if slot.as_ref().is_some_and(|j| !j.running) {
+    if slot.as_ref().is_some_and(|j| !j.running && !j.deleting) {
         *slot = None;
     }
 }
@@ -488,11 +592,27 @@ mod tests {
         )
     }
 
+    /// What the delete command does, without the app: check under the job
+    /// lock, delete outside it, then record the result.
+    fn delete(job: &mut Job, site_paths: &[PathBuf]) -> Result<(), String> {
+        let folder = begin_delete(job, site_paths)?;
+        let r = remove_folder(&folder);
+        end_delete(job, r.is_ok());
+        r
+    }
+
+    fn made(dir: &Path) -> (Job, PathBuf) {
+        let mut job = job_in(dir);
+        let folder = dir.join("shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        job.made_folder = true;
+        (job, folder)
+    }
+
     #[test]
     fn delete_folder_only_takes_the_jobs_own_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let mut job = job_in(dir.path());
-        let folder = dir.path().join("shop");
+        let (mut job, folder) = made(dir.path());
         std::fs::create_dir_all(folder.join("vendor/bin")).unwrap();
         std::fs::write(folder.join("vendor/bin/pest"), "x").unwrap();
         let mut ro = std::fs::metadata(folder.join("vendor/bin/pest"))
@@ -502,22 +622,83 @@ mod tests {
         std::fs::set_permissions(folder.join("vendor/bin/pest"), ro).unwrap();
 
         // Running: refused, the folder stays.
-        assert!(delete_folder(&mut job).is_err());
+        assert!(delete(&mut job, &[]).is_err());
         assert!(folder.is_dir());
 
         job.running = false;
-        delete_folder(&mut job).unwrap();
+        delete(&mut job, &[]).unwrap();
         assert!(!folder.exists());
         assert!(job.deleted);
+        assert!(!job.deleting);
         assert!(dir.path().exists(), "only the job's folder goes");
-        assert!(delete_folder(&mut job).is_err(), "not twice");
+        assert!(delete(&mut job, &[]).is_err(), "not twice");
 
-        let mut added = job_in(dir.path());
+        let (mut added, folder) = made(dir.path());
         added.running = false;
         added.added = true;
-        std::fs::create_dir_all(&folder).unwrap();
-        assert!(delete_folder(&mut added).is_err());
+        assert!(delete(&mut added, &[]).is_err());
         assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_folder_the_job_did_not_make_is_never_deleted() {
+        // Create refused a folder that appeared meanwhile, or the owner made
+        // one with that name after a Create that failed early.
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = job_in(dir.path());
+        job.running = false;
+        let folder = dir.path().join("shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        let e = delete(&mut job, &[]).unwrap_err();
+        assert!(e.contains("did not make"), "{e}");
+        assert!(folder.is_dir());
+        assert_eq!(
+            serde_json::to_value(job.view()).unwrap()["folder_exists"],
+            false
+        );
+    }
+
+    #[test]
+    fn a_folder_a_site_uses_is_never_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut job, folder) = made(dir.path());
+        job.running = false;
+        // Added with Add folder meanwhile, or added before nginx failed to reload.
+        assert!(delete(&mut job, std::slice::from_ref(&folder)).is_err());
+        assert!(delete(&mut job, &[folder.join("public")]).is_err());
+        assert!(folder.is_dir());
+        // A site elsewhere doesn't matter.
+        delete(&mut job, &[dir.path().join("blog")]).unwrap();
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_delete_in_progress_blocks_another_delete_and_add_anyway() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut job, folder) = made(dir.path());
+        job.running = false;
+        assert_eq!(begin_delete(&mut job, &[]).unwrap(), folder);
+        assert!(job.deleting);
+        assert!(begin_delete(&mut job, &[]).is_err());
+        assert!(begin_add_anyway(&job).is_err());
+        end_delete(&mut job, false);
+        assert!(!job.deleting && !job.deleted);
+        assert!(begin_add_anyway(&job).is_ok());
+    }
+
+    #[test]
+    fn a_site_saved_before_nginx_failed_counts_as_added() {
+        assert_eq!(add_outcome(Ok(()), true), (true, None));
+        let reload = Err("shop was added, but nginx did not reload: x".to_string());
+        assert_eq!(
+            add_outcome(reload.clone(), true),
+            (
+                true,
+                Some("shop was added, but nginx did not reload: x".to_string())
+            )
+        );
+        // Declined UAC prompt: nothing saved.
+        assert!(!add_outcome(reload, false).0);
     }
 
     #[test]
@@ -550,6 +731,8 @@ mod tests {
         assert!(v.get("cancel").is_none());
         assert_eq!(v["folder_exists"], false);
         std::fs::create_dir_all(dir.path().join("shop")).unwrap();
+        let mut job = job;
+        job.made_folder = true;
         assert_eq!(
             serde_json::to_value(job.view()).unwrap()["folder_exists"],
             true

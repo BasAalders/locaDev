@@ -150,6 +150,8 @@ export interface NewSiteView {
 	deleted: boolean;
 	/** A failed Create may not have made the folder. */
 	folder_exists: boolean;
+	/** Delete folder is running. */
+	deleting: boolean;
 }
 
 export interface NewSiteChoices {

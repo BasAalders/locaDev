@@ -38,3 +38,12 @@ export function outcome(view: NewSiteView): Outcome {
 	if (view.error) return 'failed';
 	return 'done';
 }
+
+/** Whether leaving the progress page may let go of the job: only once nothing
+ * is left to choose. A failed or cancelled job with its folder keeps Delete
+ * folder and Add as site anyway until the owner picks one or Keep folder. */
+export function letGoOnLeave(view: NewSiteView): boolean {
+	if (view.running || view.deleting) return false;
+	if (view.added || view.deleted) return true;
+	return !view.folder_exists;
+}

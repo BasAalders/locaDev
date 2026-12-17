@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { outcome, shownStep, stepWord } from '$lib/sites/newsite';
+import { letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
 import type { NewSiteView, StepState, StepView } from '$lib/api';
 
 function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<NewSiteView> = {}): NewSiteView {
@@ -12,6 +12,7 @@ function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<
 		added: false,
 		deleted: false,
 		folder_exists: true,
+		deleting: false,
 		...over
 	};
 }
@@ -46,5 +47,17 @@ describe('new site progress', () => {
 		expect(stepWord('done')).toBe('done');
 		expect(stepWord('failed')).toBe('failed');
 		expect(stepWord('cancelled')).toBe('cancelled');
+	});
+
+	it('leaving the page keeps a failed job whose folder still has choices', () => {
+		const failed = view({ create: 'done', build: 'failed' }, { running: false, error: 'npm failed' });
+		expect(letGoOnLeave(failed)).toBe(false);
+		expect(letGoOnLeave({ ...failed, deleting: true })).toBe(false);
+		expect(letGoOnLeave(view({ create: 'cancelled' }, { running: false }))).toBe(false);
+		// Nothing left to choose: let go.
+		expect(letGoOnLeave({ ...failed, folder_exists: false })).toBe(true);
+		expect(letGoOnLeave(view({}, { running: false, added: true }))).toBe(true);
+		expect(letGoOnLeave(view({}, { running: false, deleted: true, folder_exists: false }))).toBe(true);
+		expect(letGoOnLeave(view({ create: 'running' }))).toBe(false);
 	});
 });
