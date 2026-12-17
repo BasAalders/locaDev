@@ -21,6 +21,13 @@ pub enum Part {
     Mkcert,
     Php(String),
     NginxConfig,
+    /// The local CA is made and trusted by Windows (`mkcert -install` succeeded).
+    Ca,
+}
+
+/// Written after `mkcert -install` succeeds.
+pub fn ca_marker(dirs: &DataDirs) -> PathBuf {
+    dirs.certs().join("ca").join("trusted")
 }
 
 /// Where a tool is installed: `tools/<id>`, or `tools/php/<minor>` for PHP.
@@ -54,6 +61,9 @@ pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
         .is_file()
     {
         out.push(Part::NginxConfig);
+    }
+    if !ca_marker(dirs).is_file() {
+        out.push(Part::Ca);
     }
     out
 }
@@ -204,13 +214,20 @@ mod tests {
                 Part::Nginx,
                 Part::Mkcert,
                 Part::Php("8.4".into()),
-                Part::NginxConfig
+                Part::NginxConfig,
+                Part::Ca
             ]
         );
         touch(&d.tools().join("nginx").join(exe_name("nginx")));
         touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
         touch(&d.php("8.4").join(exe_name("php-cgi")));
         touch(&d.nginx_prefix().join("conf/nginx.conf"));
+        assert_eq!(
+            missing_parts(&d, "8.4"),
+            vec![Part::Ca],
+            "CA not trusted yet"
+        );
+        touch(&ca_marker(&d));
         assert!(missing_parts(&d, "8.4").is_empty());
     }
 
@@ -230,7 +247,12 @@ mod tests {
             ("nginx-1.28.0/nginx.exe", "new"),
             ("nginx-1.28.0/conf/mime.types", "m"),
         ]);
-        install_tool(&d, &spec("nginx"), None, &z).unwrap();
+        // A test zip: its checksum is not nginx's real one.
+        let s = ToolSpec {
+            sha256: None,
+            ..spec("nginx")
+        };
+        install_tool(&d, &s, None, &z).unwrap();
         assert_eq!(
             std::fs::read_to_string(d.tools().join("nginx/nginx.exe")).unwrap(),
             "new"

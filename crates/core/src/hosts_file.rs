@@ -31,16 +31,31 @@ pub fn sync_hosts_file(hosts: &Path, config: &Path) -> Result<bool> {
             ),
         }
     }
-    let current = match std::fs::read(hosts) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let bytes = match std::fs::read(hosts) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", hosts.display())),
+    };
+    // Other tools may leave bytes that are not UTF-8 (a cp1252 comment). Read
+    // those one byte per char and write them back the same way, so every line
+    // outside our block stays byte-identical.
+    let utf8 = std::str::from_utf8(&bytes).is_ok();
+    let current: String = if utf8 {
+        String::from_utf8(bytes).unwrap_or_default()
+    } else {
+        bytes.iter().map(|&b| char::from(b)).collect()
     };
     let next = update_hosts(&current, &names);
     if next == current {
         return Ok(false);
     }
-    std::fs::write(hosts, next).with_context(|| format!("cannot write {}", hosts.display()))?;
+    let out: Vec<u8> = if utf8 {
+        next.into_bytes()
+    } else {
+        // Every char is a byte from the file or ASCII from our block.
+        next.chars().map(|c| c as u8).collect()
+    };
+    std::fs::write(hosts, out).with_context(|| format!("cannot write {}", hosts.display()))?;
     Ok(true)
 }
 
@@ -67,6 +82,23 @@ mod tests {
             !sync_hosts_file(&hosts, &cfg_path).unwrap(),
             "unchanged the second time"
         );
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_stay_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hosts, cfg_path) = (dir.path().join("hosts"), dir.path().join("config.json"));
+        // A cp1252 comment ("é" is 0xE9) from an older tool.
+        let before: &[u8] = b"# caf\xe9 tool\r\n10.0.0.1 nas\r\n";
+        std::fs::write(&hosts, before).unwrap();
+        let mut cfg = Config::default();
+        cfg.sites
+            .push(Site::new("shop".into(), "C:/p".into(), "8.4".into()));
+        cfg.save(&cfg_path).unwrap();
+        sync_hosts_file(&hosts, &cfg_path).unwrap();
+        let after = std::fs::read(&hosts).unwrap();
+        assert!(after.starts_with(before), "{after:?}");
+        assert!(after.ends_with(b"127.0.0.1 shop.bas\r\n# locaDev end\r\n"));
     }
 
     #[test]

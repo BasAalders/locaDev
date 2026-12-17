@@ -4,6 +4,7 @@ import { addSite, type SiteView } from '$lib/api';
 export type AddOutcome =
 	| { kind: 'added'; name: string }
 	| { kind: 'taken'; name: string; suggestion: string }
+	| { kind: 'empty' }
 	| { kind: 'error'; message: string };
 
 export function summary(sites: SiteView[]): string {
@@ -37,6 +38,7 @@ export async function addFolder(path: string, wanted?: string): Promise<AddOutco
 		if (e && typeof e === 'object' && 'kind' in e && e.kind === 'taken' && 'name' in e && typeof e.name === 'string') {
 			return { kind: 'taken', name: e.name, suggestion: suggestName(e.name) };
 		}
+		if (e && typeof e === 'object' && 'kind' in e && e.kind === 'empty') return { kind: 'empty' };
 		return { kind: 'error', message: errorMessage(e) };
 	}
 }

@@ -4,7 +4,7 @@ use crate::config::Config;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum NameError {
-    #[error("this folder name has no letters or digits to make a site name from")]
+    #[error("this folder name has no letters a-z or digits 0-9 to make a site name from")]
     Empty,
     #[error("a site called \"{0}\" already exists")]
     Taken(String),

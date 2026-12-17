@@ -22,7 +22,9 @@ pub fn ensure_ca(dirs: &DataDirs) -> Result<(), String> {
     let ca = ca_root(dirs);
     std::fs::create_dir_all(&ca).map_err(|e| e.to_string())?;
     run_capture(&mkcert_exe(dirs), &["-install".into()], &[("CAROOT", &ca)])
-        .map_err(|e| format!("the local certificate authority could not be set up: {e}"))
+        .map_err(|e| format!("the local certificate authority could not be set up: {e}"))?;
+    // Setup counts as done only once Windows trusts the CA (`Part::Ca`).
+    std::fs::write(locadev_core::setup::ca_marker(dirs), "").map_err(|e| e.to_string())
 }
 
 /// `<name>.bas` and `*.<name>.bas`.

@@ -95,7 +95,7 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
                 let spec = php_from_releases_json(&json, minor).map_err(|e| e.to_string())?;
                 downloads.push((format!("PHP {}", spec.version), spec, Some(minor.clone())));
             }
-            Part::NginxConfig => {}
+            Part::NginxConfig | Part::Ca => {}
         }
     }
     let total = downloads.len() as u32 + 3;

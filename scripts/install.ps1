@@ -13,6 +13,17 @@ $Source = Join-Path $Data 'source'
 function Say($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Fail($text) { Write-Host "`n$text" -ForegroundColor Red; exit 1 }
 function Has($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
+# A quiet check: true if the command worked. Windows PowerShell 5.1 turns a
+# native program's redirected stderr into errors, which 'Stop' makes fatal, so
+# this relaxes that here. No hidden prompt may wait for an answer either.
+function Works($exe, [string[]]$argv) {
+    $ErrorActionPreference = 'Continue'
+    $env:GIT_TERMINAL_PROMPT = '0'
+    $env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes'
+    try { & $exe @argv 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
+    catch { return $false }
+    finally { Remove-Item Env:GIT_TERMINAL_PROMPT, Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue }
+}
 function Run($exe, [string[]]$argv) {
     & $exe @argv
     if ($LASTEXITCODE -ne 0) { Fail "This step failed: $exe $($argv -join ' ')" }
@@ -23,7 +34,7 @@ Say 'Checking the build tools'
 $missing = @()
 if (-not (Has 'git')) { $missing += 'Git:                  winget install --id Git.Git -e' }
 $npmMajor = 0
-if (Has 'npm') { $npmMajor = [int]((npm --version) -split '\.')[0] }
+if (Has 'npm') { try { $npmMajor = [int]((npm --version) -split '\.')[0] } catch { $npmMajor = 0 } }
 if (-not (Has 'node') -or $npmMajor -lt 11) {
     $missing += 'Node.js with npm 11:  winget install --id OpenJS.NodeJS.LTS -e   (then: npm install -g npm@11)'
 }
@@ -45,18 +56,15 @@ if ($missing.Count -gt 0) {
 
 # 2. GitHub access to both private repositories, with this PC's own login.
 Say 'Checking GitHub access'
-git ls-remote $Repo HEAD *> $null
-if ($LASTEXITCODE -ne 0) { Fail "git cannot read $Repo. Sign in to GitHub with git on this PC (Git Credential Manager), then try again." }
+if (-not (Works git @('ls-remote', $Repo, 'HEAD'))) { Fail "git cannot read $Repo. Sign in to GitHub with git on this PC (Git Credential Manager), then try again." }
 # The lock file names family-ui by SSH. Use HTTPS for it when that works (Git
 # Credential Manager), for npm's git only; else SSH must work.
-git ls-remote "https://github.com/$FamilyUi.git" HEAD *> $null
-if ($LASTEXITCODE -eq 0) {
+if (Works git @('ls-remote', "https://github.com/$FamilyUi.git", 'HEAD')) {
     $env:GIT_CONFIG_COUNT = '1'
     $env:GIT_CONFIG_KEY_0 = 'url.https://github.com/.insteadOf'
     $env:GIT_CONFIG_VALUE_0 = 'ssh://git@github.com/'
 } else {
-    git ls-remote "git@github.com:$FamilyUi.git" HEAD *> $null
-    if ($LASTEXITCODE -ne 0) { Fail "git cannot read $FamilyUi (the shared look package). Give this PC's GitHub login access to it, then try again." }
+    if (-not (Works git @('ls-remote', "git@github.com:$FamilyUi.git", 'HEAD'))) { Fail "git cannot read $FamilyUi (the shared look package). Give this PC's GitHub login access to it, then try again." }
 }
 
 # 3. The app's own clone (never your working copy).

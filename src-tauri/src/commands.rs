@@ -7,7 +7,6 @@ use locadev_core::sites::SiteError;
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
 
 #[derive(Serialize)]
 pub struct SiteView {
@@ -30,8 +29,39 @@ pub struct SettingsView {
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AddError {
-    Taken { name: String },
-    Error { message: String },
+    Taken {
+        name: String,
+    },
+    /// The folder name gives no usable name ("---", "日本語"): ask for one.
+    Empty,
+    Error {
+        message: String,
+    },
+}
+
+pub fn to_add_error(e: SiteError) -> AddError {
+    match e {
+        SiteError::Name(NameError::Taken(name)) => AddError::Taken { name },
+        SiteError::Name(NameError::Empty) => AddError::Empty,
+        other => AddError::Error {
+            message: other.to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unusable_folder_name_asks_for_a_name() {
+        let json = serde_json::to_value(to_add_error(SiteError::Name(NameError::Empty))).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "empty" }));
+        let json =
+            serde_json::to_value(to_add_error(SiteError::Name(NameError::Taken("a".into()))))
+                .unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "taken", "name": "a" }));
+    }
 }
 
 /// Runs blocking site work off the main thread, then tells the window and the tray.
@@ -52,32 +82,51 @@ async fn with_sites<T: Send + 'static>(
     out
 }
 
+/// Like `with_sites`, for reads: off the main thread (an add or a UAC prompt
+/// can hold the lock for a while), and no change events.
+async fn read_sites<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppState, &locadev_core::sites::Sites<crate::effects::RealEffects>) -> T
+    + Send
+    + 'static,
+) -> T {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        f(&state, &sites)
+    })
+    .await
+    .expect("site task panicked")
+}
+
 #[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> SettingsView {
-    let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    SettingsView {
+pub async fn get_settings(app: AppHandle) -> SettingsView {
+    read_sites(app, |_, sites| SettingsView {
         version: crate::VERSION.into(),
         commit: crate::COMMIT.into(),
         data_dir: sites.dirs.root.display().to_string(),
         default_php: sites.cfg.settings.default_php.clone(),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn setup_status(state: State<'_, AppState>) -> setup::SetupStatus {
-    let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    let needed = !missing_parts(&sites.dirs, &sites.cfg.settings.default_php).is_empty();
-    let nginx_running = sites.effects.nginx_running();
-    setup::SetupStatus {
-        needed,
-        busy_ports: if nginx_running {
-            vec![]
-        } else {
-            setup::busy_ports()
-        },
-        nginx_running,
-        error: state.startup_error.lock().unwrap().clone(),
-    }
+pub async fn setup_status(app: AppHandle) -> setup::SetupStatus {
+    read_sites(app, |state, sites| {
+        let needed = !missing_parts(&sites.dirs, &sites.cfg.settings.default_php).is_empty();
+        let nginx_running = sites.effects.nginx_running();
+        setup::SetupStatus {
+            needed,
+            busy_ports: if nginx_running {
+                vec![]
+            } else {
+                setup::busy_ports()
+            },
+            nginx_running,
+            error: state.startup_error.lock().unwrap().clone(),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -108,20 +157,22 @@ pub async fn start_services(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn list_sites(state: State<'_, AppState>) -> Vec<SiteView> {
-    let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    sites
-        .cfg
-        .sites
-        .iter()
-        .map(|s| SiteView {
-            name: s.name.clone(),
-            url: format!("https://{}.bas", s.name),
-            path: s.path.display().to_string(),
-            php: s.php.clone(),
-            on: sites.on.contains(&s.name),
-        })
-        .collect()
+pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
+    read_sites(app, |_, sites| {
+        sites
+            .cfg
+            .sites
+            .iter()
+            .map(|s| SiteView {
+                name: s.name.clone(),
+                url: format!("https://{}.bas", s.name),
+                path: s.path.display().to_string(),
+                php: s.php.clone(),
+                on: sites.on.contains(&s.name),
+            })
+            .collect()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -133,12 +184,7 @@ pub async fn add_site(
     with_sites(app, move |s| {
         s.add(&PathBuf::from(path), wanted.as_deref())
             .map(|site| site.name)
-            .map_err(|e| match e {
-                SiteError::Name(NameError::Taken(name)) => AddError::Taken { name },
-                other => AddError::Error {
-                    message: other.to_string(),
-                },
-            })
+            .map_err(to_add_error)
     })
     .await
 }
@@ -154,21 +200,21 @@ pub async fn set_site_on(app: AppHandle, name: String, on: bool) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn open_site(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
-    let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    let site = sites.cfg.site(&name).ok_or("there is no such site")?;
-    app.opener()
-        .open_url(format!("https://{}.bas", site.name), None::<&str>)
-        .map_err(|e| e.to_string())
+pub async fn open_site(app: AppHandle, name: String) -> Result<(), String> {
+    read_sites(app, move |_, sites| {
+        let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        crate::open::open(&format!("https://{}.bas", site.name))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn open_folder(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
-    let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-    let site = sites.cfg.site(&name).ok_or("there is no such site")?;
-    app.opener()
-        .open_path(site.path.display().to_string(), None::<&str>)
-        .map_err(|e| e.to_string())
+pub async fn open_folder(app: AppHandle, name: String) -> Result<(), String> {
+    read_sites(app, move |_, sites| {
+        let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        crate::open::open(&site.path.display().to_string())
+    })
+    .await
 }
 
 #[tauri::command]

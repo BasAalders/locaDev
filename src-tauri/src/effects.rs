@@ -13,6 +13,21 @@ use std::process::Command;
 
 pub const NGINX: &str = "nginx";
 
+/// How long nginx must stay up after start to count as started.
+const START_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The last `n` non-empty lines of a log file (none if it cannot be read).
+fn last_lines(path: &Path, n: usize) -> Vec<String> {
+    let text = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
 pub struct RealEffects {
     pub dirs: DataDirs,
     pub sup: Supervisor<StdSpawner>,
@@ -96,7 +111,22 @@ impl RealEffects {
                 args: self.nginx_args(&["-s", "quit"]),
             }),
         };
-        self.sup.start(spec).map_err(|e| e.to_string())
+        self.sup.start(spec).map_err(|e| e.to_string())?;
+        // nginx exits at once on a bad config or a taken port; catch that
+        // here instead of reporting a server that is not there.
+        std::thread::sleep(START_GRACE);
+        if self.nginx_running() {
+            return Ok(());
+        }
+        let _ = self.sup.stop(NGINX);
+        let mut why = last_lines(&self.dirs.nginx_prefix().join("logs").join("error.log"), 5);
+        if why.is_empty() {
+            why = last_lines(&self.dirs.logs().join("nginx.log"), 5);
+        }
+        Err(format!(
+            "nginx stopped right after it started: {}",
+            why.join("\n")
+        ))
     }
 
     pub fn stop_all(&mut self) {
@@ -161,5 +191,46 @@ impl Effects for RealEffects {
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    fn fake_nginx(script: &str) -> (tempfile::TempDir, RealEffects) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fx = RealEffects::new(DataDirs::new(dir.path().to_path_buf()));
+        fx.sup =
+            Supervisor::new(StdSpawner::default()).with_stop_timeout(Duration::from_millis(200));
+        std::fs::create_dir_all(fx.nginx_exe().parent().unwrap()).unwrap();
+        std::fs::create_dir_all(fx.dirs.logs()).unwrap();
+        std::fs::create_dir_all(fx.dirs.nginx_prefix().join("logs")).unwrap();
+        std::fs::write(
+            fx.nginx_exe(),
+            format!("#!/bin/sh\ncase \"$*\" in *-s*) exit 0;; esac\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(fx.nginx_exe(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, fx)
+    }
+
+    #[test]
+    fn nginx_that_dies_at_start_is_an_error_with_its_log() {
+        let (_d, mut fx) = fake_nginx(
+            "echo '[emerg] bind() to 127.0.0.1:443 failed' >> \"$(dirname \"$0\")/../../nginx/logs/error.log\"; exit 1",
+        );
+        let err = fx.start_nginx().unwrap_err();
+        assert!(err.contains("bind() to 127.0.0.1:443 failed"), "{err}");
+    }
+
+    #[test]
+    fn nginx_that_keeps_running_is_started() {
+        let (_d, mut fx) = fake_nginx("exec sleep 30");
+        fx.start_nginx().unwrap();
+        assert!(fx.nginx_running());
+        fx.stop_all();
     }
 }

@@ -5,6 +5,7 @@ mod commands;
 mod control_server;
 mod effects;
 pub mod hosts_helper;
+mod open;
 mod setup;
 mod sys;
 mod tray;
@@ -48,7 +49,6 @@ pub fn run() {
             tray::show_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         // Runs only in the first instance (the plugin above ends a second one
         // before this), so a second start never rewrites the running app's files.
@@ -119,7 +119,13 @@ pub fn run() {
 }
 
 /// The first time the window is closed: say the app is still in the tray.
+/// On its own thread: the close event runs on the main thread.
 fn first_close_notice(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || first_close_notice_now(&app));
+}
+
+fn first_close_notice_now(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };

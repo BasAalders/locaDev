@@ -27,6 +27,11 @@ describe('sites view', () => {
 		expect(suggestName('a-b')).toBe('a-b-2');
 	});
 
+	it('a folder name with no usable letters asks for a name', async () => {
+		invoke.mockRejectedValueOnce({ kind: 'empty' });
+		expect(await addFolder('D:\\日本語')).toEqual({ kind: 'empty' });
+	});
+
 	it('a typed name is sent with the folder', async () => {
 		invoke.mockResolvedValueOnce('shop-2');
 		expect(await addFolder('C:\\p\\Shop', 'shop-2')).toEqual({ kind: 'added', name: 'shop-2' });

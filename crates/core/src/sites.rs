@@ -110,7 +110,8 @@ impl<E: Effects> Sites<E> {
         let c = self.dirs.certs();
         (
             c.join(format!("{name}.pem")),
-            c.join(format!("{name}-key.pem")),
+            // `.key`, not `-key.pem`: a site called `x-key` would share `x`'s key file.
+            c.join(format!("{name}.key")),
         )
     }
 
@@ -408,10 +409,7 @@ mod tests {
         assert!(!t.sites.off_page_file("shop").exists());
         let (cert, key) = t.sites.cert_files("shop");
         assert!(!cert.exists() && !key.exists());
-        assert_eq!(
-            files_in(&t.sites.dirs.certs()),
-            ["blog-key.pem", "blog.pem"]
-        );
+        assert_eq!(files_in(&t.sites.dirs.certs()), ["blog.key", "blog.pem"]);
     }
 
     #[test]
@@ -451,6 +449,26 @@ mod tests {
             .unwrap();
         assert_eq!(s.name, "shop-2");
         assert_eq!(s.path, t.projects.join("Shop!"));
+    }
+
+    #[test]
+    fn a_name_ending_in_key_never_shares_another_sites_files() {
+        let mut t = setup();
+        for p in ["api", "api-key"] {
+            std::fs::create_dir_all(t.projects.join(p)).unwrap();
+        }
+        t.sites.add(&t.projects.join("api"), None).unwrap();
+        t.sites.add(&t.projects.join("api-key"), None).unwrap();
+        let (c1, k1) = t.sites.cert_files("api");
+        let (c2, k2) = t.sites.cert_files("api-key");
+        let all = [&c1, &k1, &c2, &k2];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        t.sites.remove("api-key").unwrap();
+        assert!(k1.exists() && c1.exists(), "api keeps its key");
     }
 
     #[test]

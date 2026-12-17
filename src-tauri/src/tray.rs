@@ -105,10 +105,16 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
-fn turn_off(app: &AppHandle, names: Vec<String>) {
+/// Turns `names` off, or every site that is on for `None`. On its own thread:
+/// the menu handler runs on the main thread and the lock can be busy.
+fn turn_off(app: &AppHandle, names: Option<Vec<String>>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
+        let names = names.unwrap_or_else(|| {
+            let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+            sites.on.iter().cloned().collect()
+        });
         for name in names {
             let r = state
                 .sites
@@ -131,21 +137,10 @@ fn on_menu(app: &AppHandle, id: &str) {
             // RunEvent::Exit stops every process (lib.rs).
             app.exit(0);
         }
-        "all-off" => {
-            let names = app
-                .state::<AppState>()
-                .sites
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .on
-                .iter()
-                .cloned()
-                .collect();
-            turn_off(app, names);
-        }
+        "all-off" => turn_off(app, None),
         other => {
             if let Some(name) = other.strip_prefix("off:") {
-                turn_off(app, vec![name.to_string()]);
+                turn_off(app, Some(vec![name.to_string()]));
             }
         }
     }

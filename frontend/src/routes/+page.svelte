@@ -39,7 +39,7 @@
 	let starting = $state(false);
 
 	// Name clash: ask for another name.
-	let rename = $state<{ path: string; taken: string; value: string; error: string | null } | null>(null);
+	let rename = $state<{ path: string; taken: string | null; value: string; error: string | null } | null>(null);
 	// Remove: confirm first.
 	let removing = $state<SiteView | null>(null);
 
@@ -63,6 +63,9 @@
 		} else if (r.kind === 'taken') {
 			if (rename) rename.error = `${r.name} is taken too. Try another name.`;
 			else rename = { path, taken: r.name, value: r.suggestion, error: null };
+		} else if (r.kind === 'empty') {
+			if (rename) rename.error = 'Use letters a-z, digits 0-9 or -.';
+			else rename = { path, taken: null, value: '', error: null };
 		} else {
 			rename = null;
 			toast('bad', "The folder wasn't added", r.message);
@@ -212,7 +215,7 @@
 	</div>
 </div>
 
-<Modal open={!!rename} title="Choose another name" onclose={() => (rename = null)}>
+<Modal open={!!rename} title={rename?.taken ? "Choose another name" : "Choose a name"} onclose={() => (rename = null)}>
 	{#if rename}
 		<form
 			id="rename-form"
@@ -222,7 +225,11 @@
 				if (rename) void add(rename.path, rename.value);
 			}}
 		>
-			<p class="hint">A site called <b>{rename.taken}</b> already exists. This folder needs its own name.</p>
+			{#if rename.taken}
+				<p class="hint">A site called <b>{rename.taken}</b> already exists. This folder needs its own name.</p>
+			{:else}
+				<p class="hint">This folder's name has no letters a-z or digits 0-9 to make a site name from. Choose one.</p>
+			{/if}
 			<Input id="site-name" label="Site name" mono bind:value={rename.value} error={rename.error} hint="Becomes https://{rename.value || '…'}.bas" />
 		</form>
 	{/if}

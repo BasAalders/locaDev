@@ -273,6 +273,15 @@ fn apply_swap(steps: &[SwapStep]) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes a finished swap back: the new copy goes, `previous` becomes current
+/// again. (Windows lets a running exe be renamed, so this works from it.)
+fn undo_swap(install_dir: &Path) -> Result<(), String> {
+    let current = install_dir.join("locadev.exe");
+    let previous = install_dir.join("locadev.previous.exe");
+    std::fs::remove_file(&current).map_err(|e| e.to_string())?;
+    std::fs::rename(&previous, &current).map_err(|e| e.to_string())
+}
+
 /// Starts the new exe outside the Job Object, so it outlives this one.
 fn start_new(exe: &Path) -> Result<(), String> {
     let mut cmd = Command::new(exe);
@@ -365,11 +374,13 @@ fn install_inner(app: &AppHandle) -> Result<(), String> {
         let _ = app.emit("update-log", l.to_string());
     };
 
+    let mut was_on: Vec<String> = Vec::new();
     let swap = || -> anyhow::Result<()> {
         let _ = app.emit("update-state", "swapping");
         let state = app.state::<AppState>();
         let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
         let on: Vec<String> = sites.on.iter().cloned().collect();
+        was_on = on.clone();
         sites.cfg.settings.resume_after_update = on.clone();
         sites.cfg.save(&sites.dirs.config_file())?;
         sites.effects.stop_all();
@@ -387,7 +398,18 @@ fn install_inner(app: &AppHandle) -> Result<(), String> {
         format!("the update did not finish and nothing changed: {e:#}. The build log is in logs\\update-build.log.")
     })?;
 
-    start_new(&current)?;
+    if let Err(e) = start_new(&current) {
+        // Keep this version running rather than leave everything stopped.
+        let undo = undo_swap(&install_dir);
+        let _ = setup::start_services(app);
+        resume(app, was_on);
+        return Err(match undo {
+            Ok(()) => format!("{e}. This version stays; the update was taken back."),
+            Err(u) => format!(
+                "{e}. Putting this version back also failed ({u}); reinstall with install.ps1."
+            ),
+        });
+    }
     app.exit(0);
     Ok(())
 }
@@ -483,5 +505,21 @@ mod tests {
             std::fs::read_to_string(dir.join("locadev.previous.exe")).unwrap(),
             "old"
         );
+    }
+
+    #[test]
+    fn undo_swap_puts_the_old_exe_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("locadev.exe"), "old").unwrap();
+        let built = dir.join("built.exe");
+        std::fs::write(&built, "new").unwrap();
+        apply_swap(&swap_plan(dir, &built)).unwrap();
+        undo_swap(dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.exe")).unwrap(),
+            "old"
+        );
+        assert!(!dir.join("locadev.previous.exe").exists());
     }
 }

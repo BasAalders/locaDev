@@ -25,7 +25,9 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             id: "nginx",
             version: "1.28.0".into(),
             url: "https://nginx.org/download/nginx-1.28.0.zip".into(),
-            sha256: None,
+            sha256: Some(
+                "db8c7a529f84c819702bd1c50926b27d961a48b4f72fc7c46b30314fc2bbfd7c".into(),
+            ),
             kind: ToolKind::Zip {
                 strip_top_dir: true,
             },
@@ -201,6 +203,10 @@ mod tests {
             ToolKind::Zip {
                 strip_top_dir: true
             }
+        );
+        assert_eq!(
+            nginx.sha256.as_deref(),
+            Some("db8c7a529f84c819702bd1c50926b27d961a48b4f72fc7c46b30314fc2bbfd7c")
         );
         let mkcert = t.iter().find(|t| t.id == "mkcert").unwrap();
         assert_eq!(
