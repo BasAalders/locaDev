@@ -1,6 +1,6 @@
 # locaDev — design
 
-Status: **draft, waiting for the owner's approval.** Worked out with the owner in a brainstorm on 2026-12-15/17.
+Status: **approved by the owner 2026-12-17.** Worked out with the owner in a brainstorm on 2026-12-15/17.
 Mockups of the main window: https://claude.ai/artifact/SVyAcGhmJ8hMTNE9pdqbH8 (three options; the owner liked all three).
 Everything marked *(my call)* is Claude's and the owner can override it. Everything else is the owner's.
 
