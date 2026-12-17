@@ -192,6 +192,9 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
         .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
         .map(|v| v["scripts"]["dev"].clone())
         .unwrap_or(serde_json::Value::Null);
+    if dev_entries(&dev).into_iter().any(is_artisan_dev) {
+        return artisan_dev_plan(has_artisan, has_npm_dev);
+    }
     let entry = concurrently_entry(&dev);
     if entry.is_none() {
         // A dev script locaDev can't split: name each of its commands.
@@ -274,6 +277,49 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
             ));
         }
     }
+    plan
+}
+
+/// `php artisan dev` (Laravel 13), with or without `@` and options.
+fn is_artisan_dev(entry: &str) -> bool {
+    let words = split_args(entry);
+    let first = words.first().map(|w| w.trim_start_matches('@'));
+    first == Some("php")
+        && words.get(1).map(String::as_str) == Some("artisan")
+        && words.get(2).map(String::as_str) == Some("dev")
+}
+
+/// What `artisan dev` runs by default, minus `serve` (locaDev serves the
+/// site) and `pail` (needs `pcntl`; the Logs tab shows the log instead).
+fn artisan_dev_plan(has_artisan: bool, has_npm_dev: bool) -> DevPlan {
+    let mut plan = DevPlan::default();
+    if has_artisan {
+        plan.procs.push(DevProc {
+            name: "queue".into(),
+            program: Program::Php,
+            args: ["artisan", "queue:listen", "--tries=1", "--timeout=0"]
+                .map(String::from)
+                .to_vec(),
+        });
+    }
+    if has_npm_dev {
+        plan.procs.push(DevProc {
+            name: "vite".into(),
+            program: Program::Npm,
+            args: ["run", "dev"].map(String::from).to_vec(),
+        });
+    } else {
+        plan.skipped
+            .push("npm run dev: package.json has no dev script".into());
+    }
+    let names: Vec<&str> = plan.procs.iter().map(|p| p.name.as_str()).collect();
+    plan.skipped.insert(
+        0,
+        format!(
+            "php artisan dev: locaDev runs Laravel's default dev processes itself ({}); processes a package adds to artisan dev are not run",
+            names.join(", ")
+        ),
+    );
     plan
 }
 
@@ -385,6 +431,45 @@ mod tests {
 
     const LARAVEL: &str = r##"{"scripts":{"dev":["Composer\\Config::disableProcessTimeout",
  "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"]}}"##;
+
+    const LARAVEL13: &str =
+        r#"{"scripts":{"dev":["Composer\\Config::disableProcessTimeout","@php artisan dev"]}}"#;
+
+    #[test]
+    fn laravel_13_artisan_dev_runs_the_framework_defaults() {
+        let p = dev_plan(Some(LARAVEL13), true, true);
+        assert!(!p.fallback);
+        assert_eq!(names(&p), ["queue", "vite"]);
+        assert_eq!(
+            p.procs[0].args,
+            ["artisan", "queue:listen", "--tries=1", "--timeout=0"]
+        );
+        assert_eq!(p.procs[1].program, Program::Npm);
+        assert!(
+            p.skipped.iter().any(|s| s.starts_with(
+                "php artisan dev: locaDev runs Laravel's default dev processes itself (queue, vite)"
+            )),
+            "{:?}",
+            p.skipped
+        );
+        assert!(!p.skipped.iter().any(|s| s.contains("could not be used")));
+    }
+
+    #[test]
+    fn artisan_dev_without_a_vite_script_runs_only_the_queue() {
+        let p = dev_plan(
+            Some(r#"{"scripts":{"dev":"php artisan dev --timestamps"}}"#),
+            true,
+            false,
+        );
+        assert_eq!(names(&p), ["queue"]);
+        assert!(!p.fallback);
+        assert!(
+            p.skipped
+                .iter()
+                .any(|s| s == "npm run dev: package.json has no dev script")
+        );
+    }
 
     fn names(p: &DevPlan) -> Vec<&str> {
         p.procs.iter().map(|p| p.name.as_str()).collect()
