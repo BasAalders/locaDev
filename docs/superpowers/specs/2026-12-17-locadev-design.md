@@ -181,7 +181,14 @@ The app uses vpsManager's UI library (`frontend/src/lib/ui`) and appearance syst
 
 Site names come from the folder name, lower-cased, with anything other than letters, digits and `-` turned into `-`; a clash asks for another name *(my call)*.
 
-How the code is shared is an open question (§11).
+**Shared package (owner, 2026-12-17).** The look lives in **one package both apps use**, so a new theme or a component fix reaches both:
+
+- vpsManager's `frontend/src/lib/ui` and `frontend/src/lib/appearance` (plus the theme generator and fonts) move into a **new private repo**, an npm package (working name `family-ui` *(my call)*).
+- Both apps depend on it by **git tag** (`github:BasAalders/family-ui#v1.2.0`), so a change reaches an app only when that app moves to the new tag; neither app breaks by surprise *(my call)*.
+- Only the look goes in the package: tokens, themes, Looks, appearance settings and page, layout engine, motion, and the generic components (buttons, cards, stat tiles, tables, nav, modals, toasts…). App-specific screens stay in each app.
+- What reads and stores settings is injected by each app (vpsManager: browser storage; locaDev: the app's config), so the package has no app-specific code.
+- CI in both repos needs read access to the package repo (a read-only token or deploy key as a GitHub secret).
+- This **changes vpsManager**: its frontend switches to the package. That is done first, as step 0 of M1, with vpsManager's own checks (`npm run check`, `npm run build`, its tests) passing before locaDev uses the package.
 
 ### 6.7 Own tools, detection, PATH switch
 
@@ -245,7 +252,7 @@ Rust side talks to the local MariaDB (e.g. `sqlx`), parameterised queries only, 
 
 ## 10. Milestones (owner agreed order)
 
-1. **M1 Foundation**: Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update + GitHub Actions release pipeline**, first-run download of tools.
+1. **M1 Foundation**: step 0, the shared look package extracted from vpsManager (§6.6); then the Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update + GitHub Actions release pipeline**, first-run download of tools.
 2. **M2 Laravel workflow**: New Laravel site, turning on runs `composer dev` parts minus `artisan serve`, Vite over HTTPS, services from `.env` (MariaDB, Meilisearch; Mailpit always), Open terminal here, Open in PhpStorm, site details with live output.
 3. **M3 Share to phone**: cloudflared tunnel, QR code, working styles on the phone.
 4. **M4 Dashboard + Databases**: CPU/RAM per service and site, history graph; table viewer and row editor.
@@ -256,11 +263,11 @@ Each milestone gets its own plan before work starts and ends usable and testable
 
 ## 11. Open questions (owner to answer)
 
-1. **Sharing the look with vpsManager**: copy vpsManager's UI and appearance code into locaDev (simple; the two drift apart over time), or one shared package both repos use (a change to the look shows up in both; more setup)?
+None. Both answered on 2026-12-17: closing keeps the app in the tray (§5.7); the look is one shared package (§6.6).
 
 ## 12. Decisions made by Claude (owner may override)
 
-Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; token in Credential Manager; hourly update check; version `0.1.<run>`; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
+Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; token in Credential Manager; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<run>`; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
 
 ## 13. Left to the builder
 
