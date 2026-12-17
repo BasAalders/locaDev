@@ -6,6 +6,7 @@ mod control_server;
 mod effects;
 pub mod hosts_helper;
 mod install;
+mod newsite;
 mod open;
 mod setup;
 mod sys;
@@ -40,6 +41,8 @@ pub struct AppState {
     pub warnings: Mutex<Vec<String>>,
     /// The last Install run per site.
     pub installs: install::Installs,
+    /// The New Laravel site job, while it runs and until the window dismisses it.
+    pub new_site: newsite::JobSlot,
 }
 
 fn job_warning(e: &str) -> String {
@@ -89,6 +92,7 @@ pub fn run() {
                 startup_error: Mutex::new(None),
                 warnings: Mutex::new(job_problem.into_iter().collect()),
                 installs: Default::default(),
+                new_site: Default::default(),
             });
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {
@@ -148,6 +152,15 @@ pub fn run() {
             commands::update_status,
             commands::check_update,
             commands::install_update,
+            newsite::new_site_options,
+            newsite::new_site_check,
+            newsite::create_new_site,
+            newsite::new_site_status,
+            newsite::new_site_output,
+            newsite::cancel_new_site,
+            newsite::new_site_delete_folder,
+            newsite::new_site_add_anyway,
+            newsite::new_site_dismiss,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.

@@ -375,7 +375,15 @@ fn start_new(exe: &Path) -> Result<(), String> {
 }
 
 /// Builds and installs. Blocking: call off the main thread.
+/// Whether an update is being built or installed.
+pub fn busy(app: &AppHandle) -> bool {
+    app.state::<UpdateState>().busy.load(Ordering::SeqCst)
+}
+
 pub fn install(app: &AppHandle) -> Result<(), String> {
+    if crate::newsite::busy(app) {
+        return Err("A new site is being made. Wait until it is done, then update.".into());
+    }
     let st = app.state::<UpdateState>();
     if st.busy.swap(true, Ordering::SeqCst) {
         return Err("an update is already running".into());

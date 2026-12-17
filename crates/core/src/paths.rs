@@ -59,6 +59,10 @@ impl DataDirs {
     pub fn site_logs(&self, site: &str) -> PathBuf {
         self.logs().join("sites").join(site)
     }
+    /// `logs\new-site`: one log per step of the New Laravel site job.
+    pub fn new_site_logs(&self) -> PathBuf {
+        self.logs().join("new-site")
+    }
     pub fn php(&self, version: &str) -> PathBuf {
         self.tools().join("php").join(version)
     }
