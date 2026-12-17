@@ -1,6 +1,14 @@
 //! `composer dev` without `artisan serve` (design §6.3): the commands of a
 //! project's `scripts.dev`, each run as its own process.
 
+use crate::config::Site;
+use crate::paths::DataDirs;
+use crate::setup::exe_name;
+use crate::supervisor::ProcSpec;
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
 /// The programs locaDev can run with its own tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
@@ -64,6 +72,108 @@ pub fn split_args(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// A site's dev process in the supervisor: `site:<site>:<proc>`.
+pub fn dev_proc_name(site: &str, proc: &str) -> String {
+    format!("site:{site}:{proc}")
+}
+
+/// What the Install button runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Install {
+    Composer,
+    Npm,
+}
+
+/// How a dev process runs: the app's own PHP (the site's version), Node and
+/// Composer, with Vite's HTTPS settings in its own environment only.
+pub fn dev_spec(
+    dirs: &DataDirs,
+    site: &Site,
+    cert: &Path,
+    key: &Path,
+    p: &DevProc,
+    base_path: &OsStr,
+) -> ProcSpec {
+    let (exe, args) = command(dirs, site, p.program, &p.args);
+    let mut env = run_env(dirs, site, base_path);
+    env.push(("APP_URL".into(), format!("https://{}.bas", site.name)));
+    env.push(("VITE_DEV_SERVER_KEY".into(), path_str(key)));
+    env.push(("VITE_DEV_SERVER_CERT".into(), path_str(cert)));
+    ProcSpec {
+        name: dev_proc_name(&site.name, &p.name),
+        exe,
+        args,
+        cwd: site.path.clone(),
+        env,
+        log: dirs.site_logs(&site.name).join(format!("{}.log", p.name)),
+        graceful: None,
+    }
+}
+
+/// `composer install` or `npm install` in the site's folder.
+pub fn install_spec(dirs: &DataDirs, site: &Site, which: Install, base_path: &OsStr) -> ProcSpec {
+    let (program, args) = match which {
+        Install::Composer => (Program::Composer, vec!["install", "--no-interaction"]),
+        Install::Npm => (Program::Npm, vec!["install"]),
+    };
+    let args: Vec<String> = args.into_iter().map(String::from).collect();
+    let (exe, args) = command(dirs, site, program, &args);
+    ProcSpec {
+        name: dev_proc_name(&site.name, "install"),
+        exe,
+        args,
+        cwd: site.path.clone(),
+        env: run_env(dirs, site, base_path),
+        log: dirs.site_logs(&site.name).join("install.log"),
+        graceful: None,
+    }
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// The exe and arguments for `program args…`; npm and npx run as
+/// `node <cli.js>`, Composer as `php composer.phar`.
+fn command(
+    dirs: &DataDirs,
+    site: &Site,
+    program: Program,
+    args: &[String],
+) -> (PathBuf, Vec<String>) {
+    let node_dir = dirs.tool("node");
+    let node = node_dir.join(exe_name("node"));
+    let php = dirs.php(&site.php).join(exe_name("php"));
+    let npm_bin = node_dir.join("node_modules").join("npm").join("bin");
+    let with = |first: PathBuf| {
+        std::iter::once(path_str(&first))
+            .chain(args.iter().cloned())
+            .collect()
+    };
+    match program {
+        Program::Php => (php, args.to_vec()),
+        Program::Node => (node, args.to_vec()),
+        Program::Npm => (node, with(npm_bin.join("npm-cli.js"))),
+        Program::Npx => (node, with(npm_bin.join("npx-cli.js"))),
+        Program::Composer => (php, with(dirs.tool("composer").join("composer.phar"))),
+    }
+}
+
+/// `PATH` = the app's Node, the site's PHP, then the app's own `PATH`, so
+/// scripts that call `node`, `php` or `npm` get the app's tools.
+fn run_env(dirs: &DataDirs, site: &Site, base_path: &OsStr) -> Vec<(String, String)> {
+    let dirs_first = [dirs.tool("node"), dirs.php(&site.php)];
+    let all: Vec<PathBuf> = dirs_first
+        .into_iter()
+        .chain(std::env::split_paths(base_path).filter(|p| !p.as_os_str().is_empty()))
+        .collect();
+    let path = std::env::join_paths(&all)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| base_path.to_string_lossy().into_owned());
+    vec![("PATH".into(), path)]
 }
 
 /// Tab names the details page uses itself; a process can't take them.
@@ -352,6 +462,116 @@ mod tests {
         let json = r#"{"scripts":{"dev":"concurrently --names=../../etc,logs,Web \"php artisan horizon\" \"php artisan reverb:start\" \"node server.js\""}}"#;
         let p = dev_plan(Some(json), true, true);
         assert_eq!(names(&p), ["etc", "logs-2", "web"]);
+    }
+
+    fn site() -> Site {
+        Site {
+            name: "shop".into(),
+            path: PathBuf::from("/sites/shop"),
+            php: "8.4".into(),
+            token: "t".into(),
+        }
+    }
+
+    fn env_of<'a>(s: &'a ProcSpec, k: &str) -> Option<&'a str> {
+        s.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn dev_spec_runs_npm_through_node_with_vite_env() {
+        let d = DataDirs::new("/data".into());
+        let p = DevProc {
+            name: "vite".into(),
+            program: Program::Npm,
+            args: vec!["run".into(), "dev".into()],
+        };
+        let s = dev_spec(
+            &d,
+            &site(),
+            Path::new("/c/shop.pem"),
+            Path::new("/c/shop-key.pem"),
+            &p,
+            OsStr::new("/usr/bin"),
+        );
+        assert_eq!(s.name, "site:shop:vite");
+        assert!(
+            s.exe.ends_with(format!("node/{}", exe_name("node"))),
+            "{:?}",
+            s.exe
+        );
+        assert!(s.args[0].ends_with("npm-cli.js"), "{:?}", s.args);
+        assert!(s.args[0].contains("node_modules"));
+        assert_eq!(&s.args[1..], ["run", "dev"]);
+        assert_eq!(env_of(&s, "APP_URL"), Some("https://shop.bas"));
+        assert_eq!(env_of(&s, "VITE_DEV_SERVER_CERT"), Some("/c/shop.pem"));
+        assert_eq!(env_of(&s, "VITE_DEV_SERVER_KEY"), Some("/c/shop-key.pem"));
+        let path = env_of(&s, "PATH").unwrap();
+        assert!(
+            path.starts_with(&d.tool("node").to_string_lossy().into_owned()),
+            "{path}"
+        );
+        assert!(
+            path.contains(&d.php("8.4").to_string_lossy().into_owned()),
+            "{path}"
+        );
+        assert!(path.ends_with("/usr/bin"), "{path}");
+        assert_eq!(s.cwd, PathBuf::from("/sites/shop"));
+        assert_eq!(s.log, d.site_logs("shop").join("vite.log"));
+        assert!(s.graceful.is_none());
+    }
+
+    #[test]
+    fn dev_spec_programs() {
+        let d = DataDirs::new("/data".into());
+        let mk = |program| DevProc {
+            name: "x".into(),
+            program,
+            args: vec!["a".into()],
+        };
+        let spec = |p| {
+            dev_spec(
+                &d,
+                &site(),
+                Path::new("c"),
+                Path::new("k"),
+                &p,
+                OsStr::new(""),
+            )
+        };
+        let php = spec(mk(Program::Php));
+        assert_eq!(php.exe, d.php("8.4").join(exe_name("php")));
+        assert_eq!(php.args, ["a"]);
+        let npx = spec(mk(Program::Npx));
+        assert!(npx.args[0].ends_with("npx-cli.js"));
+        let node = spec(mk(Program::Node));
+        assert_eq!(node.args, ["a"]);
+        let composer = spec(mk(Program::Composer));
+        assert_eq!(composer.exe, d.php("8.4").join(exe_name("php")));
+        assert!(composer.args[0].ends_with("composer.phar"));
+    }
+
+    #[test]
+    fn install_spec_composer_uses_own_php() {
+        let d = DataDirs::new("/data".into());
+        let s = install_spec(&d, &site(), Install::Composer, OsStr::new(""));
+        assert_eq!(s.exe, d.php("8.4").join(exe_name("php")));
+        assert_eq!(
+            s.args,
+            vec![
+                d.tool("composer")
+                    .join("composer.phar")
+                    .to_string_lossy()
+                    .into_owned(),
+                "install".into(),
+                "--no-interaction".into()
+            ]
+        );
+        assert_eq!(s.name, "site:shop:install");
+        assert_eq!(s.log, d.site_logs("shop").join("install.log"));
+        let n = install_spec(&d, &site(), Install::Npm, OsStr::new(""));
+        assert!(n.args[0].ends_with("npm-cli.js"));
+        assert_eq!(n.args[1], "install");
+        assert!(n.env.iter().any(|(k, _)| k == "PATH"));
     }
 
     #[test]
