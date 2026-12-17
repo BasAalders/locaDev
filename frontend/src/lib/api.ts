@@ -111,6 +111,62 @@ export const openMailInbox = () => invoke<void>('open_mail_inbox');
 /** Mailpit's inbox, on this PC only. */
 export const MAIL_URL = 'http://127.0.0.1:8025';
 
+export type Kit = 'none' | 'react' | 'vue' | 'svelte' | 'livewire';
+export type Tests = 'pest' | 'phpunit';
+export type Step = 'create' | 'tests' | 'scout' | 'database' | 'npm-install' | 'build' | 'migrate' | 'add-site';
+export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface NewSiteOptions {
+	name: string;
+	php: string;
+	kit: Kit;
+	tests: Tests;
+	scout: boolean;
+}
+
+/** Where and as what a new site is made. */
+export interface Target {
+	name: string;
+	url: string;
+	folder: string;
+	database: string;
+}
+
+export interface StepView {
+	id: Step;
+	label: string;
+	state: StepState;
+}
+
+export interface NewSiteView {
+	target: Target;
+	steps: StepView[];
+	running: boolean;
+	/** Why it stopped: the failed step's message, or "Cancelled.". */
+	error: string | null;
+	added: boolean;
+	deleted: boolean;
+	/** A failed Create may not have made the folder. */
+	folder_exists: boolean;
+}
+
+export interface NewSiteChoices {
+	php_versions: string[];
+	default_php: string;
+	projects_dir: string;
+}
+
+export const newSiteOptions = () => invoke<NewSiteChoices>('new_site_options');
+/** Rejects with a sentence when the name or folder can't be used. */
+export const newSiteCheck = (name: string) => invoke<Target>('new_site_check', { name });
+export const createNewSite = (options: NewSiteOptions) => invoke<void>('create_new_site', { options });
+export const newSiteStatus = () => invoke<NewSiteView | null>('new_site_status');
+export const newSiteOutput = (step: Step, offset: number) => invoke<OutputChunk>('new_site_output', { step, offset });
+export const cancelNewSite = () => invoke<void>('cancel_new_site');
+export const newSiteDeleteFolder = () => invoke<void>('new_site_delete_folder');
+export const newSiteAddAnyway = () => invoke<void>('new_site_add_anyway');
+export const newSiteDismiss = () => invoke<void>('new_site_dismiss');
+
 export interface Missing {
 	name: string;
 	winget: string;

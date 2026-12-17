@@ -19,4 +19,9 @@ describe('nav', () => {
 		expect(isCurrent('/', '/sites-x')).toBe(false);
 		expect(pageTitle('/mail')).toBe('Mail');
 	});
+	it('the new-site progress page counts as Sites', () => {
+		expect(isCurrent('/', '/new')).toBe(true);
+		expect(pageTitle('/new')).toBe('Sites');
+		expect(isCurrent('/', '/news')).toBe(false);
+	});
 });

@@ -2,6 +2,7 @@
 	// Sites (mockup A, the list): Add folder, one row per site, on/off switch.
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { listen } from '@tauri-apps/api/event';
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { open as pickFolder } from '@tauri-apps/plugin-dialog';
@@ -20,6 +21,8 @@
 	import { toast } from 'family-ui/stores/toast';
 	import {
 		listSites,
+		newSiteStatus,
+		type NewSiteView,
 		openFolder,
 		openSite,
 		removeSite,
@@ -29,6 +32,7 @@
 		type SetupStatus,
 		type SiteView
 	} from '$lib/api';
+	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import { addFolder, addFolders, errorMessage, setupAction, summary } from '$lib/sites/sites';
 
@@ -38,6 +42,9 @@
 	let busy = $state<Record<string, boolean>>({});
 	let adding = $state(false);
 	let starting = $state(false);
+	let newOpen = $state(false);
+	/** A New Laravel site job, while it runs or waits to be looked at. */
+	let making = $state<NewSiteView | null>(null);
 
 	// Name clash: ask for another name.
 	let rename = $state<{ path: string; taken: string | null; value: string; error: string | null } | null>(null);
@@ -49,6 +56,7 @@
 		try {
 			sites = await listSites();
 			status = await setupStatus();
+			making = await newSiteStatus();
 		} catch (e) {
 			loadError = errorMessage(e);
 		}
@@ -150,6 +158,12 @@
 			await load();
 		})();
 		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
+		void listen('new-site-changed', () => void load()).then((u) => stops.push(u));
+		// "New Laravel site" on the empty /new page comes here with ?new=1.
+		if (page.url.searchParams.get('new') === '1') {
+			newOpen = true;
+			void goto('/', { replaceState: true, noScroll: true });
+		}
 		void listen<string>('site-error', (e) => toast('bad', 'A site could not be turned on', e.payload)).then((u) =>
 			stops.push(u)
 		);
@@ -173,10 +187,24 @@
 			<p>{sites ? summary(sites) : 'Each folder you add becomes https://<name>.bas.'}</p>
 		</div>
 		<div class="row">
-			<Button variant="secondary" icon={Plus} disabled title="Coming in the next milestone">New Laravel site</Button>
+			<Button variant="secondary" icon={Plus} disabled={!!making?.running} title={making?.running ? 'A new site is being made' : undefined} onclick={() => (newOpen = true)}>New Laravel site</Button>
 			<Button variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 		</div>
 	</div>
+
+	{#if making}
+		<Alert tone={making.running ? 'info' : making.added ? 'success' : making.deleted ? 'info' : 'warning'} title={making.running ? `Making ${making.target.name}…` : `New site ${making.target.name}`}>
+			<p>
+				{#if making.running}Its steps and their output are on the progress page.
+				{:else if making.added}{making.target.name}.bas is ready.
+				{:else if making.deleted}The folder was deleted.
+				{:else}It was not finished: {making.error}{/if}
+			</p>
+			{#snippet action()}
+				<Button size="sm" onclick={() => goto('/new')}>{making?.running ? 'Show progress' : 'Show'}</Button>
+			{/snippet}
+		</Alert>
+	{/if}
 
 	{#if status && setupAction(status) === 'offer'}
 		<Alert tone="info" title="locaDev needs a few more tools">
@@ -223,6 +251,7 @@
 			<EmptyState icon={Globe} title="No sites yet">
 				Add a project folder, or drop one on this window. It becomes https://&lt;name&gt;.bas and starts off.
 				{#snippet actions()}
+					<Button size="sm" variant="secondary" icon={Plus} disabled={!!making?.running} onclick={() => (newOpen = true)}>New Laravel site</Button>
 					<Button size="sm" variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 				{/snippet}
 			</EmptyState>
@@ -281,3 +310,5 @@
 		<Button variant="danger" onclick={confirmRemove}>Remove</Button>
 	{/snippet}
 </Modal>
+
+<NewSiteDialog bind:open={newOpen} onclose={() => (newOpen = false)} />

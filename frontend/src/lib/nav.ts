@@ -15,10 +15,10 @@ export const NAV: readonly NavItem[] = [
 	{ label: 'Settings', href: '/settings', icon: Settings }
 ];
 
-/** `/` matches itself and a site's details (`/site`); other items match their sub-pages too. */
+/** `/` matches itself, a site's details (`/site`) and New site's progress (`/new`); other items match their sub-pages too. */
 export function isCurrent(href: string, path: string): boolean {
 	const p = path.replace(/\/$/, '') || '/';
-	if (href === '/') return p === '/' || p === '/site';
+	if (href === '/') return p === '/' || p === '/site' || p === '/new';
 	return p === href || p.startsWith(href + '/');
 }
 

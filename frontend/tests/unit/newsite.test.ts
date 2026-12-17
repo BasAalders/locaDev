@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { outcome, shownStep, stepWord } from '$lib/sites/newsite';
+import type { NewSiteView, StepState, StepView } from '$lib/api';
+
+function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<NewSiteView> = {}): NewSiteView {
+	const ids: StepView['id'][] = ['create', 'database', 'npm-install', 'build', 'migrate', 'add-site'];
+	return {
+		target: { name: 'shop', url: 'https://shop.bas', folder: 'C:\\Sites\\shop', database: 'shop' },
+		steps: ids.map((id) => ({ id, label: id, state: states[id] ?? 'pending' })),
+		running: true,
+		error: null,
+		added: false,
+		deleted: false,
+		folder_exists: true,
+		...over
+	};
+}
+
+describe('new site progress', () => {
+	it('shows the running step, else the failed one', () => {
+		expect(shownStep(view({ create: 'done', database: 'running' }), null)).toBe('database');
+		expect(shownStep(view({ create: 'done', database: 'failed' }, { running: false }), null)).toBe('database');
+		expect(shownStep(view({ create: 'cancelled' }, { running: false }), null)).toBe('create');
+	});
+
+	it('shows the last done step when nothing runs or failed', () => {
+		expect(shownStep(view({ create: 'done', database: 'done' }), null)).toBe('database');
+		expect(shownStep(view({}), null)).toBe('create');
+	});
+
+	it('a picked step wins', () => {
+		expect(shownStep(view({ create: 'done', database: 'running' }), 'create')).toBe('create');
+	});
+
+	it('outcome reads added and deleted before failed', () => {
+		expect(outcome(view({}, { running: false, added: true, error: 'x' }))).toBe('added');
+		expect(outcome(view({}, { running: false, deleted: true, error: 'x' }))).toBe('deleted');
+		expect(outcome(view({ create: 'cancelled' }, { running: false, error: 'Cancelled.' }))).toBe('cancelled');
+		expect(outcome(view({ create: 'failed' }, { running: false, error: 'boom' }))).toBe('failed');
+		expect(outcome(view({}))).toBe('running');
+	});
+
+	it('step words are plain', () => {
+		expect(stepWord('pending')).toBe('waiting');
+		expect(stepWord('running')).toBe('running');
+		expect(stepWord('done')).toBe('done');
+		expect(stepWord('failed')).toBe('failed');
+		expect(stepWord('cancelled')).toBe('cancelled');
+	});
+});

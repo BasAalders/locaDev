@@ -39,6 +39,8 @@ pub struct NewSiteView {
     pub error: Option<String>,
     pub added: bool,
     pub deleted: bool,
+    /// Whether the new folder is there (a failed Create may not have made it).
+    pub folder_exists: bool,
 }
 
 pub struct Job {
@@ -82,6 +84,7 @@ impl Job {
             error: self.error.clone(),
             added: self.added,
             deleted: self.deleted,
+            folder_exists: self.target.folder.is_dir(),
         }
     }
 }
@@ -545,5 +548,11 @@ mod tests {
         assert_eq!(v["target"]["url"], "https://shop.bas");
         assert_eq!(v["running"], true);
         assert!(v.get("cancel").is_none());
+        assert_eq!(v["folder_exists"], false);
+        std::fs::create_dir_all(dir.path().join("shop")).unwrap();
+        assert_eq!(
+            serde_json::to_value(job.view()).unwrap()["folder_exists"],
+            true
+        );
     }
 }

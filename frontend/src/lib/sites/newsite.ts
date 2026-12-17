@@ -1,0 +1,40 @@
+// New Laravel site page logic, kept out of the components so it can be tested.
+import type { NewSiteView, Step, StepState } from '$lib/api';
+
+const WORDS: Record<StepState, string> = {
+	pending: 'waiting',
+	running: 'running',
+	done: 'done',
+	failed: 'failed',
+	cancelled: 'cancelled'
+};
+
+export function stepWord(state: StepState): string {
+	return WORDS[state];
+}
+
+/** The step whose output shows: the picked one, else the one running, else
+ * the one that failed or was cancelled, else the last one done. */
+export function shownStep(view: NewSiteView, picked: Step | null): Step {
+	if (picked && view.steps.some((s) => s.id === picked)) return picked;
+	const find = (...states: StepState[]) => view.steps.find((s) => states.includes(s.state))?.id;
+	const done = view.steps.filter((s) => s.state === 'done');
+	return (
+		find('running') ??
+		find('failed', 'cancelled') ??
+		done[done.length - 1]?.id ??
+		view.steps[0]?.id ??
+		'create'
+	);
+}
+
+export type Outcome = 'running' | 'done' | 'failed' | 'cancelled' | 'added' | 'deleted';
+
+export function outcome(view: NewSiteView): Outcome {
+	if (view.running) return 'running';
+	if (view.added) return 'added';
+	if (view.deleted) return 'deleted';
+	if (view.steps.some((s) => s.state === 'cancelled')) return 'cancelled';
+	if (view.error) return 'failed';
+	return 'done';
+}
