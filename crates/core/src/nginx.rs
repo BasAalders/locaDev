@@ -183,6 +183,14 @@ mod tests {
     }
 
     #[test]
+    fn off_page_waits_for_the_site_before_reloading() {
+        let p = render_off_page("shop", "0123456789abcdef0123456789abcdef");
+        // nginx reloads after the POST answers; reloading at once can show the off page again.
+        assert!(p.contains("await waitUntilOn()"), "{p}");
+        assert!(p.contains("r.status !== 503"));
+    }
+
+    #[test]
     fn off_page_escapes_name() {
         let p = render_off_page("a<b", "0123456789abcdef0123456789abcdef");
         assert!(!p.contains("a<b"));

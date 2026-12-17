@@ -3,3 +3,4 @@
 
 pub mod elevate;
 pub mod job;
+pub mod message;

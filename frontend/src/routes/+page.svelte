@@ -29,7 +29,7 @@
 		type SiteView
 	} from '$lib/api';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
-	import { addFolder, errorMessage, summary } from '$lib/sites/sites';
+	import { addFolder, addFolders, errorMessage, summary } from '$lib/sites/sites';
 
 	let sites = $state<SiteView[] | null>(null);
 	let loadError = $state<string | null>(null);
@@ -69,6 +69,21 @@
 		} else {
 			rename = null;
 			toast('bad', "The folder wasn't added", r.message);
+		}
+		await load();
+	}
+
+	async function addMany(paths: string[]) {
+		adding = true;
+		try {
+			const r = await addFolders(paths);
+			if (r.added.length > 0)
+				toast('ok', `${r.added.map((n) => `${n}.bas`).join(', ')} added`, 'They are off. Turn them on to serve them.');
+			if (r.problems.length > 0) toast('bad', 'Some folders were not added', r.problems.join(' '));
+		} catch (e) {
+			toast('bad', "The folders weren't added", errorMessage(e));
+		} finally {
+			adding = false;
 		}
 		await load();
 	}
@@ -137,11 +152,13 @@
 		void listen<string>('site-error', (e) => toast('bad', 'A site could not be turned on', e.payload)).then((u) =>
 			stops.push(u)
 		);
-		// Folders dropped on the window are added one by one.
+		// One dropped folder: like Add folder. Several: added together, one Windows prompt.
 		void getCurrentWebview()
 			.onDragDropEvent(async (e) => {
 				if (e.payload.type !== 'drop') return;
-				for (const p of e.payload.paths) await add(p);
+				const paths = e.payload.paths;
+				if (paths.length === 1) return add(paths[0]!);
+				if (paths.length > 1) await addMany(paths);
 			})
 			.then((u) => stops.push(u));
 		return () => stops.forEach((s) => s());
@@ -159,6 +176,14 @@
 			<Button variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 		</div>
 	</div>
+
+	{#if status?.warnings.length}
+		<Alert tone="warning" title="locaDev started with a problem">
+			{#each status.warnings as w (w)}
+				<p>{w}</p>
+			{/each}
+		</Alert>
+	{/if}
 
 	{#if status && !status.needed && !status.nginx_running}
 		<Alert tone="warning" title="The web server is not running">

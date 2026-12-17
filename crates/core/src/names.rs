@@ -10,7 +10,19 @@ pub enum NameError {
     Taken(String),
 }
 
-/// Lower-case; anything other than `a-z`, `0-9`, `-` becomes `-`; runs collapsed; ends trimmed.
+/// A DNS label is at most 63 characters.
+pub const MAX_LEN: usize = 63;
+
+/// Names Windows keeps for devices: a file called `con.pem` cannot exist.
+fn is_device_name(name: &str) -> bool {
+    matches!(name, "con" | "prn" | "aux" | "nul")
+        || ((name.starts_with("com") || name.starts_with("lpt"))
+            && name.len() == 4
+            && matches!(name.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// Lower-case; anything other than `a-z`, `0-9`, `-` becomes `-`; runs collapsed; ends trimmed;
+/// cut to 63 characters; a Windows device name gets `-site`.
 pub fn site_name_from_folder(folder: &str) -> Result<String, NameError> {
     let mut out = String::new();
     for c in folder.chars() {
@@ -25,9 +37,16 @@ pub fn site_name_from_folder(folder: &str) -> Result<String, NameError> {
         }
         out.push(c);
     }
-    let name = out.trim_matches('-');
+    let mut name = out.trim_matches('-');
+    if name.len() > MAX_LEN {
+        // ASCII only, so any byte index is a char boundary.
+        name = name[..MAX_LEN].trim_end_matches('-');
+    }
     if name.is_empty() {
         return Err(NameError::Empty);
+    }
+    if is_device_name(name) {
+        return Ok(format!("{name}-site"));
     }
     Ok(name.to_string())
 }
@@ -45,6 +64,24 @@ pub fn unique_name(cfg: &Config, wanted: &str) -> Result<String, NameError> {
 mod tests {
     use super::*;
     use crate::config::Site;
+
+    #[test]
+    fn long_names_are_cut_to_one_dns_label() {
+        let long = format!("{}-{}", "a".repeat(62), "b".repeat(10));
+        let name = site_name_from_folder(&long).unwrap();
+        assert_eq!(name, "a".repeat(62));
+        assert!(site_name_from_folder(&"x".repeat(200)).unwrap().len() == 63);
+    }
+
+    #[test]
+    fn windows_device_names_get_a_suffix() {
+        assert_eq!(site_name_from_folder("CON").unwrap(), "con-site");
+        assert_eq!(site_name_from_folder("nul").unwrap(), "nul-site");
+        assert_eq!(site_name_from_folder("com1").unwrap(), "com1-site");
+        assert_eq!(site_name_from_folder("lpt9").unwrap(), "lpt9-site");
+        assert_eq!(site_name_from_folder("console").unwrap(), "console");
+        assert_eq!(site_name_from_folder("com10").unwrap(), "com10");
+    }
 
     #[test]
     fn name_lowercases_and_replaces() {

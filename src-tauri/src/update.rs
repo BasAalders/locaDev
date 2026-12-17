@@ -41,6 +41,8 @@ pub struct UpdateStatus {
 pub struct UpdateState {
     pub status: Mutex<UpdateStatus>,
     pub busy: AtomicBool,
+    /// Held while a check runs.
+    pub checking: Mutex<()>,
 }
 
 #[cfg(windows)]
@@ -129,6 +131,42 @@ impl CmdRunner for Runner {
     }
 }
 
+/// How long a git step of the update may take before it is stopped.
+/// (A first clone over a slow line is the longest case.)
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Like `output`, but stops the command when it takes longer than `limit`.
+fn output_within(c: &Cmd, limit: std::time::Duration) -> Result<String, String> {
+    let mut child = command(c, false)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", c.program))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{} did not answer within {} seconds",
+                    c.program,
+                    limit.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 fn run_ok(c: &Cmd) -> bool {
     command(c, false)
         .stdout(Stdio::null())
@@ -198,6 +236,14 @@ fn source(app: &AppHandle) -> PathBuf {
 
 /// Fetches and lists new commits. Errors (offline, no access) go in the status.
 pub fn check(app: &AppHandle) -> UpdateStatus {
+    let state = app.state::<UpdateState>();
+    // The update fetches itself; and an hourly check may meet a manual one.
+    let Ok(_one_at_a_time) = state.checking.try_lock() else {
+        return state.status.lock().unwrap().clone();
+    };
+    if state.busy.load(Ordering::SeqCst) {
+        return state.status.lock().unwrap().clone();
+    }
     let mut st = UpdateStatus {
         current: crate::VERSION.into(),
         commit: crate::COMMIT.into(),
@@ -209,7 +255,8 @@ pub fn check(app: &AppHandle) -> UpdateStatus {
     let src = source(app);
     let result = (|| -> Result<Option<UpdateInfo>, String> {
         for c in fetch_cmds(&src) {
-            output(&c).map_err(|e| format!("could not fetch new versions: {e}"))?;
+            output_within(&c, GIT_TIMEOUT)
+                .map_err(|e| format!("could not fetch new versions: {e}"))?;
         }
         let known = run_ok(&known_commit_cmd(&src, crate::COMMIT));
         let log = output(&new_commits_cmd(&src, crate::COMMIT, known))?;
@@ -254,7 +301,13 @@ fn apply_swap(steps: &[SwapStep]) -> Result<(), String> {
     for step in steps {
         let r = match step {
             SwapStep::Remove(p) => match std::fs::remove_file(p) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    // Still running (an earlier version not yet gone): Windows
+                    // lets a running exe be renamed, so move it aside and
+                    // remove it at a later start.
+                    let aside = p.with_file_name(format!("locadev.old-{}.exe", now_nanos()));
+                    std::fs::rename(p, aside).or(Err(e))
+                }
                 _ => Ok(()),
             },
             SwapStep::Rename(a, b) => {
@@ -271,6 +324,26 @@ fn apply_swap(steps: &[SwapStep]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Removes exes an earlier swap moved aside (best effort: one still running stays).
+pub fn remove_old_exes(install_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(install_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("locadev.old-") && name.ends_with(".exe") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Takes a finished swap back: the new copy goes, `previous` becomes current
@@ -307,7 +380,11 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if st.busy.swap(true, Ordering::SeqCst) {
         return Err("an update is already running".into());
     }
-    let r = install_inner(app);
+    // Waits for a check that is fetching right now; later checks skip while busy.
+    let r = {
+        let _no_check = st.checking.lock().unwrap_or_else(|p| p.into_inner());
+        install_inner(app)
+    };
     st.busy.store(false, Ordering::SeqCst);
     let _ = app.emit(
         "update-state",
@@ -341,7 +418,7 @@ fn install_inner(app: &AppHandle) -> Result<(), String> {
     let _ = app.emit("update-state", "building");
 
     for c in fetch_cmds(&src) {
-        output(&c).map_err(|e| format!("could not fetch: {e}"))?;
+        output_within(&c, GIT_TIMEOUT).map_err(|e| format!("could not fetch: {e}"))?;
     }
     let count: u32 = output(&count_cmd(&src))?
         .trim()
@@ -521,5 +598,63 @@ mod tests {
             "old"
         );
         assert!(!dir.join("locadev.previous.exe").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_is_stopped() {
+        let c = Cmd {
+            program: "sleep".into(),
+            args: vec!["10".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+        };
+        let started = std::time::Instant::now();
+        let err = output_within(&c, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("did not answer"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_previous_exe_that_cannot_be_deleted_is_moved_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("locadev.exe"), "old").unwrap();
+        // Stands in for a previous.exe that is still running (cannot be deleted).
+        std::fs::create_dir(dir.join("locadev.previous.exe")).unwrap();
+        let built = dir.join("built.exe");
+        std::fs::write(&built, "new").unwrap();
+        apply_swap(&swap_plan(dir, &built)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.exe")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locadev.previous.exe")).unwrap(),
+            "old"
+        );
+        let aside = std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("locadev.old-")
+            })
+            .count();
+        assert_eq!(aside, 1);
+    }
+
+    #[test]
+    fn old_exes_moved_aside_are_removed_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("locadev.old-1.exe"), "x").unwrap();
+        std::fs::write(dir.join("locadev.exe"), "me").unwrap();
+        std::fs::write(dir.join("notes.txt"), "keep").unwrap();
+        remove_old_exes(dir);
+        assert!(!dir.join("locadev.old-1.exe").exists());
+        assert!(dir.join("locadev.exe").exists() && dir.join("notes.txt").exists());
     }
 }

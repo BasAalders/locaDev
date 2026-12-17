@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-const { addFolder, errorMessage, suggestName, summary, switchLabel } = await import('../../src/lib/sites/sites');
+const { addFolder, addFolders, errorMessage, suggestName, summary, switchLabel } = await import('../../src/lib/sites/sites');
 
 const site = (name: string, on = false) => ({ name, url: `https://${name}.bas`, path: `C:\\p\\${name}`, php: '8.4', on });
 
@@ -30,6 +30,23 @@ describe('sites view', () => {
 	it('a folder name with no usable letters asks for a name', async () => {
 		invoke.mockRejectedValueOnce({ kind: 'empty' });
 		expect(await addFolder('D:\\日本語')).toEqual({ kind: 'empty' });
+	});
+
+	it('several dropped folders go in one call, problems named per folder', async () => {
+		invoke.mockResolvedValueOnce([
+			{ kind: 'added', name: 'blog' },
+			{ kind: 'taken', name: 'shop' },
+			{ kind: 'empty' },
+			{ kind: 'error', message: 'no such folder' }
+		]);
+		const r = await addFolders(['C:\\p\\blog', 'C:\\p\\Shop', 'C:\\p\\---', 'C:\\gone']);
+		expect(invoke).toHaveBeenCalledWith('add_sites', { paths: ['C:\\p\\blog', 'C:\\p\\Shop', 'C:\\p\\---', 'C:\\gone'] });
+		expect(r.added).toEqual(['blog']);
+		expect(r.problems).toEqual([
+			'Shop: a site called shop already exists. Add it on its own to choose another name.',
+			'---: no usable letters a-z or digits 0-9 for a name. Add it on its own to choose one.',
+			'gone: no such folder'
+		]);
 	});
 
 	it('a typed name is sent with the folder', async () => {

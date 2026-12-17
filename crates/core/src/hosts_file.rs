@@ -3,8 +3,16 @@
 
 use crate::config::Config;
 use crate::hosts::update_hosts;
-use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
+
+/// Why a sync failed: the app's config (refused, nothing written) or the hosts file itself.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("{0}")]
+    Config(String),
+    #[error("{0}")]
+    Hosts(String),
+}
 
 /// `%SystemRoot%\System32\drivers\etc\hosts`.
 pub fn system_hosts_path() -> PathBuf {
@@ -17,24 +25,31 @@ pub fn system_hosts_path() -> PathBuf {
 }
 
 /// Rewrites the block from `config`'s site names. Returns whether the file changed.
-pub fn sync_hosts_file(hosts: &Path, config: &Path) -> Result<bool> {
+pub fn sync_hosts_file(hosts: &Path, config: &Path) -> Result<bool, SyncError> {
     // config.json is in a folder the user (and anything they run) can write;
     // this runs elevated, so it trusts no name it did not clean itself.
-    let cfg = Config::load(config)?;
+    let cfg = Config::load(config).map_err(|e| SyncError::Config(format!("{e:#}")))?;
     let mut names = Vec::new();
     for site in &cfg.sites {
         match crate::names::site_name_from_folder(&site.name) {
             Ok(clean) if clean == site.name => names.push(clean),
-            _ => anyhow::bail!(
-                "config.json has a site name that is not allowed: {:?}",
-                site.name
-            ),
+            _ => {
+                return Err(SyncError::Config(format!(
+                    "config.json has a site name that is not allowed: {:?}",
+                    site.name
+                )));
+            }
         }
     }
     let bytes = match std::fs::read(hosts) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", hosts.display())),
+        Err(e) => {
+            return Err(SyncError::Hosts(format!(
+                "cannot read {}: {e}",
+                hosts.display()
+            )));
+        }
     };
     // Other tools may leave bytes that are not UTF-8 (a cp1252 comment). Read
     // those one byte per char and write them back the same way, so every line
@@ -55,7 +70,8 @@ pub fn sync_hosts_file(hosts: &Path, config: &Path) -> Result<bool> {
         // Every char is a byte from the file or ASCII from our block.
         next.chars().map(|c| c as u8).collect()
     };
-    std::fs::write(hosts, out).with_context(|| format!("cannot write {}", hosts.display()))?;
+    std::fs::write(hosts, out)
+        .map_err(|e| SyncError::Hosts(format!("cannot write {}: {e}", hosts.display())))?;
     Ok(true)
 }
 

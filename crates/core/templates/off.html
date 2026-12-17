@@ -27,12 +27,23 @@ button:disabled{opacity:.6;cursor:default}
 </main>
 <script>
 const button = document.getElementById('on');
+// nginx switches to the on vhost a moment after the POST answers: wait for it.
+async function waitUntilOn() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(location.href, { cache: 'no-store' });
+      if (r.status !== 503) return;
+    } catch (e) {}
+    await new Promise((done) => setTimeout(done, 250));
+  }
+}
 button.addEventListener('click', async () => {
   button.disabled = true;
   button.textContent = 'Turning on…';
   try {
     const r = await fetch('/__locadev/turn-on', { method: 'POST', headers: { 'X-Locadev-Token': button.dataset.token } });
     if (!r.ok) throw new Error('locaDev answered ' + r.status);
+    await waitUntilOn();
     location.reload();
   } catch (e) {
     document.getElementById('error').textContent = 'Could not turn it on. Is locaDev running? (' + e.message + ')';

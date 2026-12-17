@@ -34,6 +34,16 @@ pub fn update_hosts(current: &str, names: &[String]) -> String {
     if let Some((start, end)) = find_block(current) {
         return format!("{}{block}{}", &current[..start], &current[end..]);
     }
+    // No whole block. A lone marker line (an interrupted edit by hand) would
+    // pair with the next block's marker and swallow the lines between: drop it.
+    let cleaned: String = current
+        .split_inclusive('\n')
+        .filter(|l| {
+            let bare = l.trim_end_matches(['\r', '\n']).trim();
+            bare != START && bare != END
+        })
+        .collect();
+    let current = cleaned.as_str();
     if block.is_empty() {
         return current.to_string();
     }
@@ -69,6 +79,19 @@ mod tests {
 
     fn names(n: &[&str]) -> Vec<String> {
         n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_start_marker_without_an_end_is_dropped_and_lines_after_it_kept() {
+        let broken = "a\n# locaDev start\nb\n";
+        let once = update_hosts(broken, &names(&["x"]));
+        assert_eq!(
+            once,
+            "a\nb\n# locaDev start\n127.0.0.1 x.bas\n# locaDev end\n"
+        );
+        let twice = update_hosts(&once, &names(&["x", "y"]));
+        assert!(twice.starts_with("a\nb\n"), "{twice}");
+        assert_eq!(update_hosts(broken, &[]), "a\nb\n");
     }
 
     #[test]

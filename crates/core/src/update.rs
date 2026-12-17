@@ -37,17 +37,19 @@ pub fn tauri_program(source: &Path) -> String {
 }
 
 /// Clone when the source folder has no git checkout yet, else fetch.
+/// Runs in the background, so git may never wait for an answer: no terminal
+/// prompt and no Git Credential Manager window; it fails instead.
 pub fn fetch_cmds(source: &Path) -> Vec<Cmd> {
-    if source.join(".git").is_dir() {
-        return vec![cmd("git", &["fetch", "origin", "main"], source)];
-    }
-    let parent = source.parent().unwrap_or(source);
-    let target = source.to_string_lossy();
-    vec![cmd(
-        "git",
-        &["clone", "--branch", "main", REPO, &target],
-        parent,
-    )]
+    let mut c = if source.join(".git").is_dir() {
+        cmd("git", &["fetch", "origin", "main"], source)
+    } else {
+        let parent = source.parent().unwrap_or(source);
+        let target = source.to_string_lossy();
+        cmd("git", &["clone", "--branch", "main", REPO, &target], parent)
+    };
+    c.env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    c.env.push(("GCM_INTERACTIVE".into(), "never".into()));
+    vec![c]
 }
 
 /// Checks that `own` is a commit git knows (exit 0).
@@ -303,6 +305,15 @@ mod tests {
     }
 
     #[test]
+    fn git_fetch_never_waits_for_a_login_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        for c in fetch_cmds(&tmp.path().join("source")) {
+            assert!(c.env.contains(&("GIT_TERMINAL_PROMPT".into(), "0".into())));
+            assert!(c.env.contains(&("GCM_INTERACTIVE".into(), "never".into())));
+        }
+    }
+
+    #[test]
     fn fetch_clones_when_no_git_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("source");
@@ -312,10 +323,7 @@ mod tests {
         let s = source.to_string_lossy().into_owned();
         assert_eq!(c[0].args, ["clone", "--branch", "main", REPO, s.as_str()]);
         std::fs::create_dir_all(source.join(".git")).unwrap();
-        assert_eq!(
-            fetch_cmds(&source),
-            vec![cmd("git", &["fetch", "origin", "main"], &source)]
-        );
+        assert_eq!(fetch_cmds(&source)[0].args, ["fetch", "origin", "main"]);
     }
 
     #[test]

@@ -35,13 +35,33 @@ pub struct AppState {
     pub sites: SharedSites,
     /// Why nginx did not start (busy port, missing tool), for the window.
     pub startup_error: Mutex<Option<String>>,
+    /// Problems at start that don't stop the app, shown on the Sites page.
+    pub warnings: Mutex<Vec<String>>,
+}
+
+fn job_warning(e: &str) -> String {
+    format!(
+        "Windows did not let locaDev keep its servers together ({e}). If locaDev is ended abruptly, nginx and PHP may keep running: end them in Task Manager."
+    )
+}
+
+fn startup_failure_text(e: &str) -> String {
+    format!(
+        "{e}\n\nIf this is about the settings, fix or rename config.json in %LOCALAPPDATA%\\locaDev, then start locaDev again."
+    )
+}
+
+/// Adds a warning for the Sites page and tells the window to look again.
+pub fn warn(app: &tauri::AppHandle, text: String) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.warnings.lock().unwrap().push(text);
+    }
+    let _ = app.emit("sites-changed", ());
 }
 
 pub fn run() {
     // First, so every child process is inside the job.
-    if let Err(e) = sys::job::enter_job() {
-        eprintln!("locaDev: could not create the job object: {e}");
-    }
+    let job_problem = sys::job::enter_job().err().map(|e| job_warning(&e));
 
     let app = tauri::Builder::default()
         // First plugin: a second start focuses the running window and exits.
@@ -61,9 +81,20 @@ pub fn run() {
             app.manage(AppState {
                 sites: sites.clone(),
                 startup_error: Mutex::new(None),
+                warnings: Mutex::new(job_problem.into_iter().collect()),
             });
+            #[cfg(windows)]
+            if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {
+                sys::elevate::set_owner_window(hwnd.0 as isize);
+            }
             start_control_server(app.handle().clone(), sites);
             app.manage(update::UpdateState::default());
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+            {
+                std::thread::spawn(move || update::remove_old_exes(&dir));
+            }
             tray::create(app.handle())?;
             update::start_checks(app.handle().clone());
             // nginx serves the off pages while the app runs (after setup).
@@ -97,6 +128,7 @@ pub fn run() {
             commands::start_services,
             commands::list_sites,
             commands::add_site,
+            commands::add_sites,
             commands::remove_site,
             commands::set_site_on,
             commands::open_site,
@@ -105,8 +137,18 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
         ])
-        .build(tauri::generate_context!())
-        .expect("locaDev could not start");
+        .build(tauri::generate_context!());
+    // The app has no console: a failure here must be shown, not printed.
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            sys::message::error_box(
+                "locaDev could not start",
+                &startup_failure_text(&e.to_string()),
+            );
+            std::process::exit(1);
+        }
+    };
 
     app.run(|app, event| {
         if let tauri::RunEvent::Exit = event
@@ -145,6 +187,7 @@ fn first_close_notice_now(app: &tauri::AppHandle) {
 
 fn start_control_server(app: tauri::AppHandle, sites: SharedSites) {
     let port = sites.lock().unwrap().cfg.settings.control_port;
+    let app2 = app.clone();
     let turn_on: control_server::TurnOn = Arc::new(move |site, origin, token| {
         use axum::http::StatusCode;
         let mut s = sites.lock().unwrap_or_else(|p| p.into_inner());
@@ -167,7 +210,33 @@ fn start_control_server(app: tauri::AppHandle, sites: SharedSites) {
     });
     tauri::async_runtime::spawn(async move {
         if let Err(e) = control_server::serve(port, turn_on).await {
-            eprintln!("locaDev: {e}");
+            warn(
+                &app2,
+                format!(
+                    "{e}. The Turn on button on off pages won't work; turn sites on here instead."
+                ),
+            );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settings_problem_at_start_says_which_file_to_fix() {
+        let t = startup_failure_text("locaDev could not read its settings: expected `,` at line 3");
+        assert!(t.contains("line 3"), "{t}");
+        assert!(t.contains("config.json"), "{t}");
+    }
+
+    #[test]
+    fn a_failed_job_says_what_it_means() {
+        let w = job_warning("access denied");
+        assert!(
+            w.contains("access denied") && w.contains("keep running"),
+            "{w}"
+        );
+    }
 }

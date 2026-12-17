@@ -53,10 +53,15 @@ impl Spawner for StdSpawner {
 
     fn alive(&self, pid: u32) -> bool {
         let mut children = self.children.lock().unwrap();
-        match children.get_mut(&pid) {
+        let running = match children.get_mut(&pid) {
             Some(c) => matches!(c.try_wait(), Ok(None)),
-            None => false,
+            None => return false,
+        };
+        if !running {
+            // Reaped by try_wait; drop the handle too.
+            children.remove(&pid);
         }
+        running
     }
 
     fn run(&self, exe: &Path, args: &[String]) -> Result<()> {
@@ -126,6 +131,28 @@ mod tests {
         assert!(!s.alive(pid));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("out hello") && text.contains("err"), "{text}");
+    }
+
+    #[test]
+    fn an_exited_child_is_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StdSpawner::default();
+        let pid = s
+            .spawn(&sh("c", "true", &dir.path().join("c.log")))
+            .unwrap();
+        for _ in 0..100 {
+            if !s.alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!s.alive(pid));
+        assert_eq!(
+            s.children.lock().unwrap().len(),
+            0,
+            "handle kept after exit"
+        );
+        s.kill_tree(pid).unwrap();
     }
 
     #[test]

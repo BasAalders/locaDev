@@ -34,6 +34,8 @@ pub struct SetupStatus {
     pub busy_ports: Vec<PortInUse>,
     pub nginx_running: bool,
     pub error: Option<String>,
+    /// Problems at start that don't stop the app.
+    pub warnings: Vec<String>,
 }
 
 /// The ports nginx needs. Not the control port: the app itself holds that one.

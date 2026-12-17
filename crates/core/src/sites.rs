@@ -132,9 +132,58 @@ impl<E: Effects> Sites<E> {
     /// Adds `folder` as an off site. `wanted` is the name the owner typed after
     /// a clash. Any failure, a declined UAC prompt included, leaves nothing behind.
     pub fn add(&mut self, folder: &Path, wanted: Option<&str>) -> Result<Site, SiteError> {
+        let site = self.prepare(folder, wanted, &[])?;
+        self.commit(std::slice::from_ref(&site))
+            .map_err(SiteError::Other)?;
+        Ok(site)
+    }
+
+    /// Adds several folders (dropped together) with one hosts change, so one
+    /// Windows prompt. Results are in the folders' order. A folder whose name
+    /// is taken or unusable is skipped with its error; the rest go ahead.
+    pub fn add_many(&mut self, folders: &[PathBuf]) -> Vec<Result<String, SiteError>> {
+        let mut ready: Vec<Site> = Vec::new();
+        let mut results: Vec<Result<String, SiteError>> = Vec::new();
+        for folder in folders {
+            let taken: Vec<String> = ready.iter().map(|s| s.name.clone()).collect();
+            match self.prepare(folder, None, &taken) {
+                Ok(site) => {
+                    results.push(Ok(site.name.clone()));
+                    ready.push(site);
+                }
+                Err(e) => results.push(Err(e)),
+            }
+        }
+        if ready.is_empty() {
+            return results;
+        }
+        if let Err(msg) = self.commit(&ready) {
+            for r in results.iter_mut().filter(|r| r.is_ok()) {
+                *r = Err(SiteError::Other(msg.clone()));
+            }
+        }
+        results
+    }
+
+    /// Checks the folder, picks the name, writes the certificate and the off
+    /// vhost and has nginx check them. Nothing is saved; a failure leaves no files.
+    fn prepare(
+        &mut self,
+        folder: &Path,
+        wanted: Option<&str>,
+        also_taken: &[String],
+    ) -> Result<Site, SiteError> {
         if !folder.is_dir() {
             return Err(SiteError::Other(format!(
                 "{} is not a folder that exists",
+                folder.display()
+            )));
+        }
+        // nginx reads `$` in a path as the start of a variable, and has no
+        // way to escape it.
+        if folder.to_string_lossy().contains('$') {
+            return Err(SiteError::Other(format!(
+                "{} has a $ in its path, which nginx cannot serve. Rename or move the folder, then add it again.",
                 folder.display()
             )));
         }
@@ -148,13 +197,14 @@ impl<E: Effects> Sites<E> {
                 unique_name(&self.cfg, &site_name_from_folder(&folder_name)?)?
             }
         };
+        if also_taken.contains(&name) {
+            return Err(SiteError::Name(NameError::Taken(name)));
+        }
         let site = Site::new(
             name.clone(),
             folder.to_path_buf(),
             self.cfg.settings.default_php.clone(),
         );
-
-        // 1. Certificate, then the off vhost, checked by nginx before anything is saved.
         let (cert, key) = self.cert_files(&name);
         let checked = self
             .effects
@@ -165,33 +215,39 @@ impl<E: Effects> Sites<E> {
             self.delete_files(&name);
             return Err(SiteError::Other(e));
         }
+        Ok(site)
+    }
 
-        // 2. Saved, so the elevated helper sees it; then the hosts block.
+    /// Saves prepared sites (so the elevated helper sees them), changes the
+    /// hosts block once, then reloads nginx. A failed hosts change takes all back.
+    fn commit(&mut self, sites: &[Site]) -> Result<(), String> {
+        let names: Vec<String> = sites.iter().map(|s| format!("{}.bas", s.name)).collect();
+        let what = names.join(", ");
+        let were = if sites.len() == 1 { "was" } else { "were" };
         let before = self.cfg.clone();
-        self.cfg.sites.push(site.clone());
+        self.cfg.sites.extend(sites.iter().cloned());
         let synced = self.save().map(|_| self.effects.hosts_sync());
         let failure = match synced {
             Ok(HostsSync::Done) => None,
             Ok(HostsSync::Declined) => Some(format!(
-                "{name}.bas was not added: Windows asked for permission to change the hosts file and it was not given."
+                "{what} {were} not added: Windows asked for permission to change the hosts file and it was not given."
             )),
             Ok(HostsSync::Failed(e)) => Some(format!(
-                "{name}.bas was not added: the hosts file could not be changed ({e})."
+                "{what} {were} not added: the hosts file could not be changed ({e})."
             )),
             Err(e) => Some(e),
         };
         if let Some(msg) = failure {
             self.cfg = before;
             let _ = self.save();
-            self.delete_files(&name);
-            return Err(SiteError::Other(msg));
+            for s in sites {
+                self.delete_files(&s.name);
+            }
+            return Err(msg);
         }
-
-        // 3. nginx picks up the new name.
         self.effects
             .nginx_reload()
-            .map_err(|e| format!("{name}.bas was added, but nginx did not reload: {e}"))?;
-        Ok(site)
+            .map_err(|e| format!("{what} {were} added, but nginx did not reload: {e}"))
     }
 
     /// Removes a site (turning it off first). A declined UAC prompt keeps it.
@@ -396,6 +452,64 @@ mod tests {
     }
 
     #[test]
+    fn dropping_several_folders_asks_windows_once() {
+        let mut t = setup();
+        let folders = [t.projects.join("shop"), t.projects.join("blog")];
+        let r = t.sites.add_many(&folders);
+        assert_eq!(
+            r.iter()
+                .map(|x| x.as_ref().unwrap().as_str())
+                .collect::<Vec<_>>(),
+            ["shop", "blog"]
+        );
+        assert_eq!(
+            t.sites.effects.calls,
+            [
+                "cert shop",
+                "nginx -t",
+                "cert blog",
+                "nginx -t",
+                "hosts",
+                "reload"
+            ]
+        );
+        assert_eq!(saved(&t).sites.len(), 2);
+    }
+
+    #[test]
+    fn a_batch_skips_taken_names_and_adds_the_rest() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        // "Shop!" also makes "shop": taken, so only blog is added.
+        let folders = [t.projects.join("Shop!"), t.projects.join("blog")];
+        let r = t.sites.add_many(&folders);
+        assert!(matches!(&r[0], Err(SiteError::Name(NameError::Taken(n))) if n == "shop"));
+        assert_eq!(r[1].as_deref().unwrap(), "blog");
+        assert_eq!(
+            t.sites
+                .effects
+                .calls
+                .iter()
+                .filter(|c| *c == "hosts")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_declined_batch_adds_nothing() {
+        let mut t = setup();
+        t.sites.effects.hosts = Some(HostsSync::Declined);
+        let folders = [t.projects.join("shop"), t.projects.join("blog")];
+        let r = t.sites.add_many(&folders);
+        assert!(r.iter().all(|x| x.is_err()));
+        assert!(saved(&t).sites.is_empty());
+        assert!(files_in(&t.sites.dirs.certs()).is_empty());
+        assert!(!t.sites.vhost_file("shop").exists());
+    }
+
+    #[test]
     fn add_site_rolls_back_when_uac_declined() {
         let mut t = setup();
         t.sites.add(&t.projects.join("blog"), None).unwrap();
@@ -469,6 +583,17 @@ mod tests {
         }
         t.sites.remove("api-key").unwrap();
         assert!(k1.exists() && c1.exists(), "api keeps its key");
+    }
+
+    #[test]
+    fn a_folder_path_with_a_dollar_is_refused_before_anything_runs() {
+        let mut t = setup();
+        let odd = t.projects.join("price$list");
+        std::fs::create_dir_all(&odd).unwrap();
+        let err = t.sites.add(&odd, None).unwrap_err().to_string();
+        assert!(err.contains('$'), "{err}");
+        assert!(t.sites.effects.calls.is_empty());
+        assert!(t.sites.cfg.sites.is_empty());
     }
 
     #[test]

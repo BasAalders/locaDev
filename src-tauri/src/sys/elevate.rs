@@ -2,10 +2,24 @@
 
 use locadev_core::sites::HostsSync;
 use std::path::Path;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+/// The main window's handle, so Windows shows the prompt in front of it.
+#[cfg(windows)]
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub fn set_owner_window(hwnd: isize) {
+    OWNER.store(hwnd, Ordering::SeqCst);
+}
 
 #[cfg(windows)]
 pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
-    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+    };
     use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -32,11 +46,16 @@ pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_HIDE.0,
+        hwnd: HWND(OWNER.load(Ordering::SeqCst) as *mut core::ffi::c_void),
         ..Default::default()
     };
     // SAFETY: `info` and the strings it points to outlive the calls; the
     // process handle is closed once.
     unsafe {
+        // ShellExecuteEx may use COM; Microsoft asks callers to initialise it.
+        // This runs on a worker thread, so set it up here and undo it below.
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let _com_guard = Guard(com.is_ok());
         if let Err(e) = ShellExecuteExW(&mut info) {
             if e.code() == ERROR_CANCELLED.to_hresult() {
                 return HostsSync::Declined;
@@ -53,9 +72,24 @@ pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
         match got {
             Ok(()) if code == 0 => HostsSync::Done,
             Ok(()) => HostsSync::Failed(format!(
-                "the hosts helper stopped with code {code}; see logs\\hosts-sync.log"
+                "{} (code {code})",
+                crate::hosts_helper::explain(code as i32)
             )),
             Err(e) => HostsSync::Failed(e.message()),
+        }
+    }
+}
+
+/// Undoes a successful CoInitializeEx when the call ends.
+#[cfg(windows)]
+struct Guard(bool);
+
+#[cfg(windows)]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: pairs with the successful CoInitializeEx on this thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
     }
 }

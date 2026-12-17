@@ -2,15 +2,15 @@
 //! everything off, Quit. Closing the window only hides it.
 
 use crate::AppState;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 const TRAY_ID: &str = "main";
 
-fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
-    let on: Vec<String> = app
-        .try_state::<AppState>()
+fn on_names(app: &AppHandle) -> Vec<String> {
+    app.try_state::<AppState>()
         .map(|s| {
             s.sites
                 .lock()
@@ -20,7 +20,27 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The tray's hover text: how many sites are on.
+fn tooltip(on: usize) -> String {
+    match on {
+        0 => "locaDev · no sites on".into(),
+        1 => "locaDev · 1 site on".into(),
+        n => format!("locaDev · {n} sites on"),
+    }
+}
+
+/// The plain icon when nothing is on; with a green dot when something is.
+fn icon(app: &AppHandle, on: usize) -> Option<Image<'static>> {
+    if on == 0 {
+        return app.default_window_icon().map(|i| i.clone().to_owned());
+    }
+    Image::from_bytes(include_bytes!("../icons/tray-on.png")).ok()
+}
+
+fn menu(app: &AppHandle, on: &[String]) -> tauri::Result<Menu<Wry>> {
     let m = Menu::new(app)?;
     m.append(&MenuItem::with_id(
         app,
@@ -39,7 +59,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    for name in &on {
+    for name in on {
         let label = format!("Turn off {name}.bas");
         m.append(&MenuItem::with_id(
             app,
@@ -76,9 +96,10 @@ pub fn show_window(app: &AppHandle) {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    let on = on_names(app);
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("locaDev")
-        .menu(&menu(app)?)
+        .tooltip(tooltip(on.len()))
+        .menu(&menu(app, &on)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
@@ -91,8 +112,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 show_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
+    if let Some(i) = icon(app, on.len()) {
+        b = b.icon(i);
     }
     b.build(app)?;
     Ok(())
@@ -100,9 +121,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 /// Rebuilds the menu after sites changed.
 pub fn refresh(app: &AppHandle) {
-    if let (Some(tray), Ok(m)) = (app.tray_by_id(TRAY_ID), menu(app)) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let on = on_names(app);
+    if let Ok(m) = menu(app, &on) {
         let _ = tray.set_menu(Some(m));
     }
+    let _ = tray.set_tooltip(Some(tooltip(on.len())));
+    let _ = tray.set_icon(icon(app, on.len()));
 }
 
 /// Turns `names` off, or every site that is on for `None`. On its own thread:
@@ -143,5 +170,17 @@ fn on_menu(app: &AppHandle, id: &str) {
                 turn_off(app, Some(vec![name.to_string()]));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_shows_whether_sites_are_on() {
+        assert_eq!(tooltip(0), "locaDev · no sites on");
+        assert_eq!(tooltip(1), "locaDev · 1 site on");
+        assert_eq!(tooltip(3), "locaDev · 3 sites on");
     }
 }

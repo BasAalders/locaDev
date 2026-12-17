@@ -1,5 +1,5 @@
 // Sites page logic, kept out of the components so it can be tested.
-import { addSite, type SiteView } from '$lib/api';
+import { addSite, addSites, type SiteView } from '$lib/api';
 
 export type AddOutcome =
 	| { kind: 'added'; name: string }
@@ -41,4 +41,23 @@ export async function addFolder(path: string, wanted?: string): Promise<AddOutco
 		if (e && typeof e === 'object' && 'kind' in e && e.kind === 'empty') return { kind: 'empty' };
 		return { kind: 'error', message: errorMessage(e) };
 	}
+}
+
+const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** Adds dropped folders together; names what was added and what was not, per folder. */
+export async function addFolders(paths: string[]): Promise<{ added: string[]; problems: string[] }> {
+	const items = await addSites(paths);
+	const added: string[] = [];
+	const problems: string[] = [];
+	items.forEach((item, i) => {
+		const folder = folderName(paths[i] ?? '');
+		if (item.kind === 'added') added.push(item.name);
+		else if (item.kind === 'taken')
+			problems.push(`${folder}: a site called ${item.name} already exists. Add it on its own to choose another name.`);
+		else if (item.kind === 'empty')
+			problems.push(`${folder}: no usable letters a-z or digits 0-9 for a name. Add it on its own to choose one.`);
+		else problems.push(`${folder}: ${item.message}`);
+	});
+	return { added, problems };
 }

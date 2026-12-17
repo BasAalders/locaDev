@@ -39,6 +39,25 @@ pub enum AddError {
     },
 }
 
+/// One folder's result in a batch add.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BatchItem {
+    Added { name: String },
+    Taken { name: String },
+    Empty,
+    Error { message: String },
+}
+
+pub fn to_batch_item(r: Result<String, SiteError>) -> BatchItem {
+    match r.map_err(to_add_error) {
+        Ok(name) => BatchItem::Added { name },
+        Err(AddError::Taken { name }) => BatchItem::Taken { name },
+        Err(AddError::Empty) => BatchItem::Empty,
+        Err(AddError::Error { message }) => BatchItem::Error { message },
+    }
+}
+
 pub fn to_add_error(e: SiteError) -> AddError {
     match e {
         SiteError::Name(NameError::Taken(name)) => AddError::Taken { name },
@@ -52,6 +71,26 @@ pub fn to_add_error(e: SiteError) -> AddError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_results_match_the_frontend_kinds() {
+        let json = serde_json::to_value(vec![
+            to_batch_item(Ok("blog".into())),
+            to_batch_item(Err(SiteError::Name(NameError::Taken("shop".into())))),
+            to_batch_item(Err(SiteError::Name(NameError::Empty))),
+            to_batch_item(Err(SiteError::Other("gone".into()))),
+        ])
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                { "kind": "added", "name": "blog" },
+                { "kind": "taken", "name": "shop" },
+                { "kind": "empty" },
+                { "kind": "error", "message": "gone" }
+            ])
+        );
+    }
 
     #[test]
     fn an_unusable_folder_name_asks_for_a_name() {
@@ -124,6 +163,7 @@ pub async fn setup_status(app: AppHandle) -> setup::SetupStatus {
             },
             nginx_running,
             error: state.startup_error.lock().unwrap().clone(),
+            warnings: state.warnings.lock().unwrap().clone(),
         }
     })
     .await
@@ -185,6 +225,19 @@ pub async fn add_site(
         s.add(&PathBuf::from(path), wanted.as_deref())
             .map(|site| site.name)
             .map_err(to_add_error)
+    })
+    .await
+}
+
+/// Folders dropped together: one hosts change, so one Windows prompt.
+#[tauri::command]
+pub async fn add_sites(app: AppHandle, paths: Vec<String>) -> Vec<BatchItem> {
+    let folders: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    with_sites(app, move |s| {
+        s.add_many(&folders)
+            .into_iter()
+            .map(to_batch_item)
+            .collect()
     })
     .await
 }
