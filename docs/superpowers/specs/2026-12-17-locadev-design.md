@@ -1,6 +1,7 @@
 # locaDev — design
 
 Status: **approved by the owner 2026-12-17.** Worked out with the owner in a brainstorm on 2026-12-15/17.
+Changed 2026-12-17 (owner's choice): self-update **builds on the owner's PC**, like vpsManager builds on its server, instead of GitHub Actions releases, so it costs no Actions minutes (§6.10).
 Mockups of the main window: https://claude.ai/artifact/SVyAcGhmJ8hMTNE9pdqbH8 (three options; the owner liked all three).
 Everything marked *(my call)* is Claude's and the owner can override it. Everything else is the owner's.
 
@@ -39,7 +40,7 @@ Working name: **locaDev**, after the repository *(my call)*.
 12. **Brings its own tools** (PHP versions, Composer, Node) and **detects** ones already on the PATH.
 13. **PATH switch**: one button puts the app's tools first on PATH; the old PATH is saved and a **Restore** button puts it back exactly.
 14. **Settings page** and the full **Appearance page**.
-15. **Self-update**: every push to `main` builds a new version on GitHub; the app shows "New version available" with what changed; one click updates and restarts, keeping sites and settings.
+15. **Self-update**: the app sees new pushes to `main`, builds the new version on the PC (like vpsManager does on its server); the app shows "New version available" with what changed; one click updates and restarts, keeping sites and settings.
 16. Later: **plain PHP, WordPress, Node** projects (own milestone, last).
 
 ### Non-goals
@@ -73,7 +74,7 @@ Working name: **locaDev**, after the repository *(my call)*.
 
 | | What | Trade-off |
 |---|---|---|
-| **A (chosen)** | **Tauri 2: Rust + Svelte**, the same stack as vpsManager | Same look *and* same code habits; vpsManager's UI library and appearance system carry over directly; small (~10 MB), light on RAM; Tauri has a self-updater that works with private releases. Rust builds are slow: ~5–10 min per push before an update is ready. |
+| **A (chosen)** | **Tauri 2: Rust + Svelte**, the same stack as vpsManager | Same look *and* same code habits; vpsManager's UI library and appearance system carry over directly; small (~10 MB), light on RAM; self-update is a fetch-build-swap on the PC, like vpsManager's `update.sh`. Rust builds are slow: the first build takes ~5–15 min, later ones a few minutes. |
 | B | Wails: Go + Svelte (the owner's first idea) | Same look via the same Svelte frontend; Go builds in 1–2 min. Nothing of vpsManager's Rust can be reused, the projects drift apart; self-update written by hand. |
 | C | Electron + Svelte | Dropped: ships a whole browser, heavy on RAM, against "save resources". |
 
@@ -125,7 +126,7 @@ Closing the window **keeps the app running in the system tray**; sites that are 
 
 ### 5.8 Settings
 
-Default PHP version, projects folder for new sites (default `%USERPROFILE%\Sites` *(my call)*), GitHub token for updates, update check, start with Windows (off by default *(my call)*), ports, data folder location (read-only), open logs folder.
+Default PHP version, projects folder for new sites (default `%USERPROFILE%\Sites` *(my call)*), updates (source folder, last check, Check now, missing build tools), start with Windows (off by default *(my call)*), ports, data folder location (read-only), open logs folder.
 
 ## 6. How it works
 
@@ -187,7 +188,7 @@ Site names come from the folder name, lower-cased, with anything other than lett
 - Both apps depend on it by **git tag** (`github:BasAalders/family-ui#v1.2.0`), so a change reaches an app only when that app moves to the new tag; neither app breaks by surprise *(my call)*.
 - Only the look goes in the package: tokens, themes, Looks, appearance settings and page, layout engine, motion, and the generic components (buttons, cards, stat tiles, tables, nav, modals, toasts…). App-specific screens stay in each app.
 - What reads and stores settings is injected by each app (vpsManager: browser storage; locaDev: the app's config), so the package has no app-specific code.
-- CI in both repos needs read access to the package repo (a read-only token or deploy key as a GitHub secret).
+- vpsManager's CI and server, and the owner's PC when it builds locaDev, need read access to the package repo (vpsManager CI: the `FAMILY_UI_TOKEN` secret; server and PC: their own git access).
 - This **changes vpsManager**: its frontend switches to the package. That is done first, as step 0 of M1, with vpsManager's own checks (`npm run check`, `npm run build`, its tests) passing before locaDev uses the package.
 
 ### 6.7 Own tools, detection, PATH switch
@@ -215,18 +216,25 @@ Site names come from the folder name, lower-cased, with anything other than lett
 
 Rust side talks to the local MariaDB (e.g. `sqlx`), parameterised queries only, identifiers quoted. Edits update by primary key. Only the app's own local MariaDB, no remote connections *(my call)*.
 
-### 6.10 Self-update
+### 6.10 Self-update (built on the PC)
 
-- **GitHub Actions** on every push to `main`: build the Windows installer with Tauri, sign the update with the **Tauri updater key** (private key stored as a GitHub secret, public key built into the app), publish a GitHub **release** (tag `build-<run number>`) with the installer and a `latest.json` that carries version, date and the commit subjects since the previous build.
-- The repo is **private**, so the app needs a **read-only GitHub token** (fine-grained, this repo only, "Contents: read") pasted once in Settings, stored in Windows Credential Manager *(my call)*. Downloads go through the GitHub API with that token.
-- The app checks on start and hourly *(my call)*; shows "New version available" with the commit subjects; **Update** stops everything cleanly, installs, restarts, and the sites that were on come back on.
-- Version number: `0.1.<run number>` so every build is newer than the last *(my call)*.
+Like vpsManager's server update: fetch the new commits, build them, swap the program, restart. No GitHub Actions, no releases, no signing key, no token in the app.
+
+- **Source folder:** the app keeps its own clone of `BasAalders/locaDev` (branch `main`) in `%LOCALAPPDATA%\locaDev\source\` *(my call)*, never the owner's own working copy. git uses the PC's own GitHub access (Git Credential Manager or SSH key), for the private `locaDev` and `family-ui` repos alike.
+- **First install:** `scripts/install.ps1` *(my call)* checks the build tools, clones into the source folder, builds and runs the installer. The same script is the way back if a build ever leaves the app unable to start.
+- **Build tools needed on the PC:** Git, Node LTS (npm 11), Rust via rustup (the repo's `rust-toolchain.toml` picks the version), and the Visual Studio C++ Build Tools. Settings lists what is missing, with the `winget` command to install it; the app does not install them itself *(my call)*. One-time ~5–7 GB, plus a few GB for the build folder.
+- **Check:** on start and hourly *(my call)*, `git fetch`. New commits on `main` → "New version available" with their subjects (at most 20, then "and N more").
+- **Update:** the build runs in the source folder while the old version keeps running, at below-normal priority so sites stay responsive *(my call)*, with the log shown live. `git reset --hard origin/main` (the source folder is the app's own), `npm ci` in `frontend`, `tauri build --no-bundle`. A failed build changes nothing: the old version keeps running and the error is shown.
+- **Swap:** after a good build, stop everything cleanly, remember the sites that were on, rename the running `locadev.exe` to `locadev.previous.exe`, copy the new one in, start it, exit. The new one waits for the old one to exit, then turns those sites back on.
+- **Going back:** `locadev.previous.exe` stays in the install folder; starting it runs the previous version *(my call)*.
+- Version number: `0.1.<number of commits on main>`, plus the short commit hash in Settings *(my call)*.
 - Data and settings live outside the install folder and survive updates.
+- No CI for locaDev on GitHub *(my call)*: tests run in each work session and the build on the PC is the real build check.
 
 ### 6.11 Files and data
 
 - App installed per user (Tauri NSIS installer, no admin).
-- Data in `%LOCALAPPDATA%\locaDev\`: `bin\` (shims), `tools\` (PHP versions, Node, nginx, …), `data\` (MariaDB, Meilisearch, Mailpit), `certs\`, `logs\`, `config.json` (sites, settings), `path-backups\`.
+- Data in `%LOCALAPPDATA%\locaDev\`: `bin\` (shims), `tools\` (PHP versions, Node, nginx, …), `data\` (MariaDB, Meilisearch, Mailpit), `certs\`, `logs\`, `config.json` (sites, settings), `path-backups\`, `source\` (the app's own clone for self-update, §6.10).
 - Settings and sites in one JSON file *(my call: no database needed for a single-user desktop app)*.
 
 ## 7. Security
@@ -235,7 +243,7 @@ Rust side talks to the local MariaDB (e.g. `sqlx`), parameterised queries only, 
 - The **"Turn on" button** on the off page calls the app. Any website the owner visits could also try to call a local address, so the control endpoint: accepts only requests whose `Origin` is `https://<site>.bas` of a known site, only does "turn this site on", and needs a token embedded in the off page. All other control goes through Tauri's own app channel, never over HTTP.
 - The elevated hosts helper accepts no paths or text from outside: it reads the site list from the app's own config and writes only the managed block.
 - Never build shell command strings: `std::process::Command` with argument lists (vpsManager rule).
-- The GitHub token is never logged or shown again after saving.
+- Self-update runs only the app's own fixed commands on its own source folder (no shell strings); it builds code from the owner's own repo, the same trust as vpsManager's server update.
 - Shared sites are public while shared; nothing else is reachable through the tunnel.
 
 ## 8. Performance budgets *(my call)*
@@ -247,12 +255,12 @@ Rust side talks to the local MariaDB (e.g. `sqlx`), parameterised queries only, 
 
 - Rust unit tests for: hosts block rewrite, nginx template rendering, `composer.json` dev-script parsing, `.env` reading, PATH snapshot/restore, version comparison.
 - Frontend: same checks as vpsManager (`npm run check`, `npm run build`, vitest).
-- CI on GitHub Actions (Windows runner) runs tests and builds the release on `main`.
+- No GitHub Actions for locaDev (owner chose no paid minutes): the checks above run in each work session; the build on the PC is the full Windows build.
 - The owner tests by updating through the app's own update button.
 
 ## 10. Milestones (owner agreed order)
 
-1. **M1 Foundation**: step 0, the shared look package extracted from vpsManager (§6.6); then the Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update + GitHub Actions release pipeline**, first-run download of tools.
+1. **M1 Foundation**: step 0, the shared look package extracted from vpsManager (§6.6); then the Tauri app with the family look (default theme), Sites page (Add folder, on/off, off by default), `.bas` + HTTPS + hosts file, nginx + the app's own PHP (one version), off page, process tracking with Job Object, **self-update that builds on the PC**, first-run download of tools.
 2. **M2 Laravel workflow**: New Laravel site, turning on runs `composer dev` parts minus `artisan serve`, Vite over HTTPS, services from `.env` (MariaDB, Meilisearch; Mailpit always), Open terminal here, Open in PhpStorm, site details with live output.
 3. **M3 Share to phone**: cloudflared tunnel, QR code, working styles on the phone.
 4. **M4 Dashboard + Databases**: CPU/RAM per service and site, history graph; table viewer and row editor.
@@ -267,7 +275,7 @@ None. Both answered on 2026-12-17: closing keeps the app in the tray (§5.7); th
 
 ## 12. Decisions made by Claude (owner may override)
 
-Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; token in Credential Manager; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<run>`; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
+Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
 
 ## 13. Left to the builder
 
