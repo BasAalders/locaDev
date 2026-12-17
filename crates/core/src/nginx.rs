@@ -1,0 +1,196 @@
+//! nginx configuration: the main file, one file per site (on or off), the off page.
+
+use std::path::{Path, PathBuf};
+
+pub struct SiteCtx {
+    pub name: String,
+    pub root: PathBuf,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    pub php_ports: Vec<u16>,
+    pub control_port: u16,
+    pub token: String,
+    /// Where the site's rendered off page is written (served while the site is off).
+    pub off_page: PathBuf,
+}
+
+const MAIN: &str = include_str!("../templates/main.conf");
+const SITE_ON: &str = include_str!("../templates/site-on.conf");
+const SITE_OFF: &str = include_str!("../templates/site-off.conf");
+const OFF_PAGE: &str = include_str!("../templates/off.html");
+
+/// A path for nginx: forward slashes, double-quoted.
+fn q(p: &Path) -> String {
+    format!("\"{}\"", p.to_string_lossy().replace('\\', "/"))
+}
+
+fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = template.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// `<folder>\public` if it is a folder (Laravel), else the folder.
+pub fn web_root(site_path: &Path) -> PathBuf {
+    let public = site_path.join("public");
+    if public.is_dir() {
+        public
+    } else {
+        site_path.to_path_buf()
+    }
+}
+
+pub fn render_main(mime_types: &Path, sites_dir: &Path) -> String {
+    fill(
+        MAIN,
+        &[
+            ("mime_types", &q(mime_types)),
+            ("sites", &q(&sites_dir.join("*.conf"))),
+        ],
+    )
+}
+
+pub fn render_site_on(s: &SiteCtx) -> String {
+    let servers: String = s
+        .php_ports
+        .iter()
+        .map(|p| format!("    server 127.0.0.1:{p};\n"))
+        .collect();
+    fill(
+        SITE_ON,
+        &[
+            ("upstream_servers", &servers),
+            ("cert", &q(&s.cert)),
+            ("key", &q(&s.key)),
+            ("root", &q(&s.root)),
+            ("name", &s.name),
+        ],
+    )
+}
+
+pub fn render_site_off(s: &SiteCtx) -> String {
+    fill(
+        SITE_OFF,
+        &[
+            ("cert", &q(&s.cert)),
+            ("key", &q(&s.key)),
+            ("off_page", &q(&s.off_page)),
+            ("control_port", &s.control_port.to_string()),
+            ("name", &s.name),
+        ],
+    )
+}
+
+pub fn render_off_page(name: &str, token: &str) -> String {
+    fill(
+        OFF_PAGE,
+        &[("name", &html_escape(name)), ("token", &html_escape(token))],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> SiteCtx {
+        SiteCtx {
+            name: "shop".into(),
+            root: PathBuf::from(r"C:\My Projects\shop\public"),
+            cert: PathBuf::from(r"C:\Users\b\AppData\Local\locaDev\certs\shop.pem"),
+            key: PathBuf::from(r"C:\Users\b\AppData\Local\locaDev\certs\shop-key.pem"),
+            php_ports: vec![9840, 9841, 9842, 9843],
+            control_port: 47801,
+            token: "0123456789abcdef0123456789abcdef".into(),
+            off_page: PathBuf::from(r"C:\Users\b\AppData\Local\locaDev\nginx\sites\shop.off.html"),
+        }
+    }
+
+    #[test]
+    fn web_root_prefers_public() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(web_root(dir.path()), dir.path());
+        std::fs::create_dir(dir.path().join("public")).unwrap();
+        assert_eq!(web_root(dir.path()), dir.path().join("public"));
+    }
+
+    #[test]
+    fn main_includes_sites_and_limits() {
+        let m = render_main(
+            Path::new(r"C:\data\tools\nginx\conf\mime.types"),
+            Path::new(r"C:\data\nginx\sites"),
+        );
+        assert!(m.contains(r#"include "C:/data/tools/nginx/conf/mime.types";"#));
+        assert!(m.contains(r#"include "C:/data/nginx/sites/*.conf";"#));
+        assert!(m.contains("server_names_hash_bucket_size 128;"));
+        assert!(m.contains("client_max_body_size 128m;"));
+        assert!(
+            !m.contains("listen 80") && !m.contains("listen 443"),
+            "only 127.0.0.1"
+        );
+    }
+
+    #[test]
+    fn site_on_has_https_and_upstream() {
+        let c = render_site_on(&ctx());
+        assert!(c.contains("server_name shop.bas;"));
+        assert!(c.contains("listen 127.0.0.1:443 ssl;"));
+        assert!(c.contains("http2 on;"));
+        assert!(c.contains("return 301 https://$host$request_uri;"));
+        assert!(c.contains("upstream php_shop {"));
+        for p in 9840..=9843 {
+            assert!(c.contains(&format!("server 127.0.0.1:{p};")));
+        }
+        assert!(c.contains("fastcgi_pass php_shop;"));
+        assert!(c.contains("try_files $uri $uri/ /index.php?$query_string;"));
+        assert!(c.contains("fastcgi_read_timeout 300;"));
+    }
+
+    #[test]
+    fn site_off_proxies_only_turn_on() {
+        let c = render_site_off(&ctx());
+        assert!(c.contains("server_name shop.bas;"));
+        assert!(c.contains("location = /__locadev/turn-on"));
+        assert!(c.contains("proxy_pass http://127.0.0.1:47801;"));
+        assert!(c.contains("proxy_set_header X-Locadev-Site shop;"));
+        assert!(
+            c.contains(r#"alias "C:/Users/b/AppData/Local/locaDev/nginx/sites/shop.off.html";"#)
+        );
+        assert!(!c.contains("fastcgi_pass"));
+        assert!(!c.contains("upstream"));
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted() {
+        let c = render_site_on(&ctx());
+        assert!(c.contains(r#"root "C:/My Projects/shop/public";"#));
+        assert!(
+            c.contains(r#"ssl_certificate "C:/Users/b/AppData/Local/locaDev/certs/shop.pem";"#)
+        );
+        assert!(c.contains(
+            r#"ssl_certificate_key "C:/Users/b/AppData/Local/locaDev/certs/shop-key.pem";"#
+        ));
+        assert!(!c.contains(r"C:\"), "no backslash paths");
+    }
+
+    #[test]
+    fn off_page_escapes_name() {
+        let p = render_off_page("a<b", "0123456789abcdef0123456789abcdef");
+        assert!(!p.contains("a<b"));
+        assert!(p.contains("a&lt;b"));
+        assert!(p.contains("0123456789abcdef0123456789abcdef"));
+        assert!(p.contains("/__locadev/turn-on"));
+        assert!(p.contains("X-Locadev-Token"));
+        assert!(p.contains("--accent:#E7B54A"), "Pilot theme tokens");
+        assert!(!p.contains("{{"), "every placeholder filled");
+    }
+}
