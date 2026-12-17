@@ -15,7 +15,14 @@ pub struct Site {
 impl Site {
     /// A new site with a fresh token.
     pub fn new(name: String, path: PathBuf, php: String) -> Site {
-        todo!("{name}{path:?}{php}")
+        let bytes: [u8; 16] = rand::random();
+        let token = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Site {
+            name,
+            path,
+            php,
+            token,
+        }
     }
 }
 
@@ -59,12 +66,23 @@ pub struct Config {
 impl Config {
     /// A missing file is the default config.
     pub fn load(path: &Path) -> anyhow::Result<Config> {
-        todo!("{path:?}")
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| anyhow::anyhow!("{} is not valid: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(anyhow::anyhow!("cannot read {}: {e}", path.display())),
+        }
     }
 
     /// Written to `config.json.tmp`, then renamed over the old file.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        todo!("{path:?}")
+        let tmp = path.with_file_name("config.json.tmp");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     pub fn site(&self, name: &str) -> Option<&Site> {
@@ -82,7 +100,11 @@ mod tests {
         let p = dir.path().join("config.json");
         assert_eq!(Config::load(&p).unwrap(), Config::default());
         let mut c = Config::default();
-        c.sites.push(Site::new("shop".into(), "C:/My Projects/shop".into(), "8.4".into()));
+        c.sites.push(Site::new(
+            "shop".into(),
+            "C:/My Projects/shop".into(),
+            "8.4".into(),
+        ));
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p).unwrap(), c);
         assert!(!dir.path().join("config.json.tmp").exists());

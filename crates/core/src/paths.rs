@@ -19,15 +19,35 @@ impl DataDirs {
         Ok(DataDirs::new(PathBuf::from(base).join("locaDev")))
     }
 
-    pub fn bin(&self) -> PathBuf { self.root.join("bin") }
-    pub fn tools(&self) -> PathBuf { self.root.join("tools") }
-    pub fn data(&self) -> PathBuf { self.root.join("data") }
-    pub fn certs(&self) -> PathBuf { self.root.join("certs") }
-    pub fn logs(&self) -> PathBuf { self.root.join("logs") }
-    pub fn config_file(&self) -> PathBuf { self.root.join("config.json") }
-    pub fn path_backups(&self) -> PathBuf { self.root.join("path-backups") }
+    pub fn bin(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+    pub fn tools(&self) -> PathBuf {
+        self.root.join("tools")
+    }
+    pub fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+    pub fn certs(&self) -> PathBuf {
+        self.root.join("certs")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    pub fn config_file(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+    pub fn path_backups(&self) -> PathBuf {
+        self.root.join("path-backups")
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
-    pub fn nginx_prefix(&self) -> PathBuf { self.root.join("nginx") }
-    pub fn nginx_sites(&self) -> PathBuf { self.nginx_prefix().join("sites") }
-    pub fn php(&self, version: &str) -> PathBuf { self.tools().join("php").join(version) }
+    pub fn nginx_prefix(&self) -> PathBuf {
+        self.root.join("nginx")
+    }
+    pub fn nginx_sites(&self) -> PathBuf {
+        self.nginx_prefix().join("sites")
+    }
+    pub fn php(&self, version: &str) -> PathBuf {
+        self.tools().join("php").join(version)
+    }
 }

@@ -12,12 +12,33 @@ pub enum NameError {
 
 /// Lower-case; anything other than `a-z`, `0-9`, `-` becomes `-`; runs collapsed; ends trimmed.
 pub fn site_name_from_folder(folder: &str) -> Result<String, NameError> {
-    todo!("{folder}")
+    let mut out = String::new();
+    for c in folder.chars() {
+        let c = c.to_ascii_lowercase();
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(c);
+    }
+    let name = out.trim_matches('-');
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    Ok(name.to_string())
 }
 
 /// `wanted` cleaned like a folder name, and not already used by a site.
 pub fn unique_name(cfg: &Config, wanted: &str) -> Result<String, NameError> {
-    todo!("{cfg:?}{wanted}")
+    let name = site_name_from_folder(wanted)?;
+    if cfg.site(&name).is_some() {
+        return Err(NameError::Taken(name));
+    }
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -48,8 +69,12 @@ mod tests {
     #[test]
     fn taken_name_is_error() {
         let mut cfg = Config::default();
-        cfg.sites.push(Site::new("shop".into(), "C:/p/shop".into(), "8.4".into()));
-        assert_eq!(unique_name(&cfg, "Shop"), Err(NameError::Taken("shop".into())));
+        cfg.sites
+            .push(Site::new("shop".into(), "C:/p/shop".into(), "8.4".into()));
+        assert_eq!(
+            unique_name(&cfg, "Shop"),
+            Err(NameError::Taken("shop".into()))
+        );
         assert_eq!(unique_name(&cfg, "blog").unwrap(), "blog");
     }
 }
