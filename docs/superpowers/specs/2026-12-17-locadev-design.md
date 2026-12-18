@@ -225,7 +225,7 @@ Site names come from the folder name, lower-cased, with anything other than lett
 - **"Open terminal here"** always gets the site's PHP, Composer and Node first on its PATH, whether or not the PATH switch is on. Until the shims exist (M5, with the PATH switch) it puts the tool folders themselves first. It starts `cmd.exe` in a new console, outside the app's Job Object; on Windows 11 that console opens in Windows Terminal when Windows Terminal is the default terminal app *(M2b call: no `wt.exe` arguments to build)*. **"Open in PhpStorm"** starts `phpstorm64.exe <folder>`, found in the JetBrains Toolbox folders or `Program Files\JetBrains`.
 - **PATH switch**:
   - Saves a snapshot of the user PATH **and** system PATH (JSON with timestamp) before any change.
-  - Puts `bin\` first on the **user** PATH; removes other `php`/`composer`/`node` folders from the user PATH.
+  - Puts `bin\` first on the **user** PATH. *(Changed in M5, §6.14: other folders stay on the user PATH, since `bin\` first already wins there.)*
   - If a conflicting tool is on the **system** PATH (which always wins over the user PATH), it explains this and offers to change the system PATH too, which needs one UAC prompt.
   - **Restore** writes the saved snapshot back exactly. Both broadcast the change to Windows.
   - Tells the owner that open terminals and PhpStorm need a restart to see it.
@@ -321,6 +321,41 @@ Plan: `docs/superpowers/plans/2026-12-18-m4-dashboard-databases.md`. All *(my ca
 - Binary columns show "(binary, N bytes)" and can't be edited or searched. Read-only, with the reason shown: views, tables without a primary key, tables with a binary key.
 - Edit a cell **in place** (owner's ask, 2026-12-18): clicking it turns it into a text box; Enter saves, Shift+Enter is a new line, Escape or clicking away cancels without saving; nullable columns get a NULL button beside the box; nothing is written if the value didn't change; MariaDB's error shows under the box, which stays open. The row a write or delete targets is fixed when the owner clicks it, and the key goes to the app as named columns, which must match the table's key. Add row (each field Default / Value / NULL; a field starts at Default only when the column fills itself, auto-increment or a default, otherwise at Value), delete row (a button at the start of the row; the confirm names the row by its key). Every write targets one row by its full primary key with `LIMIT 1`; if the row is gone, the page says so and changes nothing. MariaDB's own error messages are shown as they are.
 
+### 6.14 Tools, Settings and Appearance details (M5, 2026-12-18)
+
+Plans: `docs/superpowers/plans/2026-12-18-m5a-php-and-tools.md` and `2026-12-18-m5b-settings-and-appearance.md`. All *(my call)* unless marked.
+
+**PHP versions (M5a)**
+- Offered: the versions in PHP's own Windows list (`releases.json`, PHP's supported releases). Older versions are not offered.
+- **Install** uses setup's download, checksum and unpack. One PHP job at a time; it waits for (is refused during) an update or a New site run, and the other way round.
+- **Update** appears when the list has a newer patch (8.4.15 → 8.4.16). It keeps the version's `php.ini`. **Update and Remove are refused while sites that are on use that version** (the message names them). **Remove** is also refused for the default version and for a version any site uses.
+- **Per-site PHP**: a picker on the site's details page, installed versions only; a site that is on restarts. **Default PHP**: "Make default" on the PHP page (and in Settings); existing sites keep their own version.
+
+**`php.ini` (M5a)**
+- Edited **in place**: locaDev changes only the lines it manages (`memory_limit`, `upload_max_filesize` with `post_max_size` as one "Upload size", `max_execution_time`, and `extension=` lines). Every other line, including the owner's own, stays.
+- The extensions list is the DLLs in the version's `ext\` folder. `opcache` and `xdebug` are `zend_extension=`.
+- After a change, `php -c <php.ini> -m` must run without "Unable to load"; otherwise the old file is put back and the error is shown (the `nginx -t` rule, for PHP). A running pool restarts.
+- **Edit php.ini** opens it in Notepad. For a version that is running, **Restart PHP 8.4** picks up hand edits.
+
+**Shims (M5a)**
+- A small console program, `locadev-shim.exe` (crate `crates/shim`), is built from the app's source folder by the update and `install.ps1`. If it is missing, the PHP page offers **Build PATH tools** (one `cargo build`).
+- It is copied into `bin\` as `php.exe` and `node.exe`. `composer.bat`, `npm.cmd` and `npx.cmd` in `bin\` call those.
+- The app writes `bin\shims.json`: the default PHP, and each site's folder and PHP version. `php` runs the version of the site whose folder holds the current folder (the deepest one), else the default. A version that isn't installed gets a one-line message naming it.
+- **Open terminal here** puts `bin\` first once the shims exist (§6.7).
+
+**Detection and the PATH switch (M5a)**
+- Detection reads the user and system PATH from the registry (not the app's own, possibly old, environment), expands `%VARS%`, and lists folders with `php.exe`, `node.exe` or `composer` (`.bat`/`.phar`), with the version (`-v`, 5 s limit). locaDev's own folders are skipped.
+- **Switch on:** saves the snapshot (user and system PATH, with their registry type) in `path-backups\<time>.json`, then puts `bin\` first on the user PATH. **Other folders are not removed from the user PATH** (changes §6.7): `bin\` first already wins there, and removing a folder such as `scoop\shims` would hide every other program in it too. Folders it shadows are listed.
+- **System PATH:** folders on it with `php`, `node` or `composer` still win. The PHP page lists them, with how many other programs each holds. **Also fix the system PATH** (one UAC prompt) runs the elevated helper, `locadev --path-system-on`. It takes no paths or text: it saves the current system PATH under `HKLM\SOFTWARE\locaDev` (writable only by admins), then removes the system PATH folders that hold those tools.
+- **Restore:** the user PATH goes back exactly as saved. If it changed since the switch, the confirm lists the folders that will be lost. The system PATH, if it was changed, comes back from the `HKLM` copy (`locadev --path-system-restore`, one UAC prompt), never from the data folder. Both broadcast the change to Windows. The page says open terminals and PhpStorm need a restart.
+
+**Settings (M5b)**
+- Default PHP (select), projects folder (folder picker; must be an absolute path), **start with Windows** (`HKCU\...\Run` value `locaDev` = `"<locadev.exe>" --autostart`; it then starts in the tray without opening the window), ports (read-only: each port, what it is for, and whether it is free, locaDev's own or taken), data folder (read-only) with **Open**, **Open logs folder**, and updates as now.
+
+**Appearance (M5b)**
+- A page `/appearance`, in the sidebar's foot above Settings: Look, Theme (with "Match my computer" and its light and dark themes), Navigation, Surfaces (cards, tiles, tables, corners), Density, Text size, Motion, Page layouts, and **Reset to Classic** with Undo. It is built from family-ui's appearance parts. Choices are kept in the window's storage, as now.
+- **Sites page layouts:** List (mockup A, default), **Cards** (B) and **Split** (C: sites on the left, the chosen site's details on the right). They can be chosen on the Sites page (family-ui's layout menu) or on Appearance.
+
 ## 7. Security
 
 - Everything listens on `127.0.0.1` only.
@@ -351,6 +386,8 @@ Plan: `docs/superpowers/plans/2026-12-18-m4-dashboard-databases.md`. All *(my ca
 3. **M3 Share to phone**: cloudflared tunnel, QR code, working styles on the phone.
 4. **M4 Dashboard + Databases**: CPU/RAM per service and site, history graph; table viewer and row editor.
 5. **M5 Tools + Settings**: PHP manager (versions, extensions, `php.ini`, per-site PHP), detecting existing tools, PATH switch + Restore, Settings page, full Appearance page and alternative page layouts.
+   - **M5a PHP and tools** *(my call, 2026-12-18)*: PHP manager, per-site PHP, detection, shims, PATH switch + Restore.
+   - **M5b Settings and Appearance**: Settings page, Appearance page, Sites page layouts.
 6. **M6 Other project types**: plain PHP, WordPress, Node.
 
 Each milestone gets its own plan before work starts and ends usable and testable through self-update.
@@ -363,7 +400,7 @@ Answered on 2026-12-18: the `.env` switch (§6.12) restores only what it changed
 
 ## 12. Decisions made by Claude (owner may override)
 
-Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules; M4: 5 s samples, CPU as a share of the whole PC, service rows without a switch, Databases page holds MariaDB while open, system databases hidden, binary columns read-only (§6.13).
+Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules; M4: 5 s samples, CPU as a share of the whole PC, service rows without a switch, Databases page holds MariaDB while open, system databases hidden, binary columns read-only (§6.13). M5: M5a/M5b split; PHP versions from PHP's own list; Update/Remove refused while in use; `php.ini` edited in place and checked with `php -m`; shims as one small console program; user PATH keeps its other folders; system PATH backup in `HKLM`; ports read-only in Settings; `--autostart` to the tray; Sites layouts List/Cards/Split (§6.14).
 
 ## 13a. M2 approaches
 
