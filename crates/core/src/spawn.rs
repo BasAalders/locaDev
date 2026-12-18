@@ -27,6 +27,23 @@ pub fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// `cmd.spawn()`, waiting out Linux's "text file busy" (a script still open
+/// for writing in a process that is about to exec) for up to half a second.
+/// Windows never returns it.
+pub fn start(cmd: &mut Command) -> std::io::Result<Child> {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(ETXTBSY) && tries < 25 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 impl Spawner for StdSpawner {
     fn spawn(&self, s: &ProcSpec) -> Result<u32> {
         if let Some(dir) = s.log.parent() {
@@ -45,9 +62,8 @@ impl Spawner for StdSpawner {
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
-        let child = quiet(&mut cmd)
-            .spawn()
-            .with_context(|| format!("cannot start {}", s.exe.display()))?;
+        let child =
+            start(quiet(&mut cmd)).with_context(|| format!("cannot start {}", s.exe.display()))?;
         let pid = child.id();
         self.children.lock().unwrap().insert(pid, child);
         Ok(pid)
@@ -72,8 +88,8 @@ impl Spawner for StdSpawner {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let status = quiet(&mut cmd)
-            .status()
+        let status = start(quiet(&mut cmd))
+            .and_then(|mut c| c.wait())
             .with_context(|| format!("cannot run {}", exe.display()))?;
         anyhow::ensure!(status.success(), "{} exited with {status}", exe.display());
         Ok(())
@@ -147,8 +163,7 @@ pub fn run_to_end(s: &ProcSpec, cancel: &AtomicBool) -> std::result::Result<(), 
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
-    let mut child = quiet(&mut cmd)
-        .spawn()
+    let mut child = start(quiet(&mut cmd))
         .map_err(|e| failed(format!("cannot start {}: {e}", s.exe.display())))?;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -322,5 +337,30 @@ mod tests {
                 .iter()
                 .all(|p| p.state == crate::supervisor::ProcState::Stopped)
         );
+    }
+
+    /// Linux refuses to run a file that is open for writing (ETXTBSY). A test
+    /// thread that forks while another test writes its script holds the file
+    /// open for a moment; starting must wait that out.
+    #[cfg(unix)]
+    #[test]
+    fn start_waits_out_a_script_that_is_still_open_for_writing() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("tool");
+        let mut f = std::fs::File::create(&script).unwrap();
+        f.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Still open: a plain spawn fails with "text file busy".
+        let busy = Command::new(&script).spawn().unwrap_err();
+        assert_eq!(busy.raw_os_error(), Some(26));
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(f);
+        });
+        let mut child = start(&mut Command::new(&script)).unwrap();
+        assert!(child.wait().unwrap().success());
+        closer.join().unwrap();
     }
 }

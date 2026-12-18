@@ -69,9 +69,20 @@ pub fn wait_for_port(
     timeout: Duration,
 ) -> Result<(), String> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let probe = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok();
+    wait_until(port, probe, pid_alive, timeout)
+}
+
+/// `wait_for_port`'s loop, with the network probe passed in.
+fn wait_until(
+    port: u16,
+    probe: impl Fn() -> bool,
+    pid_alive: impl Fn() -> bool,
+    timeout: Duration,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
-        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+        if probe() {
             return Ok(());
         }
         if !pid_alive() {
@@ -103,8 +114,11 @@ pub fn run_capture(exe: &Path, args: &[String], env: &[(&str, &Path)]) -> Result
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = quiet(&mut cmd)
-        .output()
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = locadev_core::spawn::start(quiet(&mut cmd))
+        .and_then(|c| c.wait_with_output())
         .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     if out.status.success() {
         return Ok(());
@@ -311,8 +325,7 @@ impl Effects for RealEffects {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = quiet(&mut cmd)
-            .spawn()
+        let mut child = locadev_core::spawn::start(quiet(&mut cmd))
             .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
         if let Some(mut stdin) = child.stdin.take() {
             // Dropped at the end of this block, so the client sees the end of input.
@@ -443,15 +456,13 @@ mod tests {
         wait_for_port(port, || true, Duration::from_secs(2)).unwrap();
     }
 
+    // The waiting is tested with a probe that never answers: a freed random
+    // port could be taken by any program on the machine.
     #[test]
     fn wait_for_port_fails_when_the_process_dies() {
-        // Another test asking for a free port could get this one once it is freed.
-        let _ports = ports_lock();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
         let t = std::time::Instant::now();
-        assert!(wait_for_port(port, || false, Duration::from_secs(5)).is_err());
+        let err = wait_until(7700, || false, || false, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err, "the process stopped");
         assert!(
             t.elapsed() < Duration::from_millis(100),
             "{:?}",
@@ -461,12 +472,21 @@ mod tests {
 
     #[test]
     fn wait_for_port_gives_up_after_the_timeout() {
-        let _ports = ports_lock();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let err = wait_for_port(port, || true, Duration::from_millis(300)).unwrap_err();
-        assert!(err.contains(&port.to_string()), "{err}");
+        let t = std::time::Instant::now();
+        let err = wait_until(7700, || false, || true, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("7700"), "{err}");
+        assert!(t.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[test]
+    fn wait_for_port_stops_waiting_once_the_probe_answers() {
+        let tries = std::cell::Cell::new(0);
+        let probe = || {
+            tries.set(tries.get() + 1);
+            tries.get() == 3
+        };
+        wait_until(7700, probe, || true, Duration::from_secs(5)).unwrap();
+        assert_eq!(tries.get(), 3);
     }
 
     #[test]
