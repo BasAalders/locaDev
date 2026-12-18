@@ -303,6 +303,10 @@ impl NewSiteEffects for RealNewSite {
         }
     }
 
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
     fn hold_mariadb(&mut self) -> Result<(), String> {
         self.with_sites(|s| s.hold(Service::MariaDb))
     }

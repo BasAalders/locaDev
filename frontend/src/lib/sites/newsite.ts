@@ -47,3 +47,9 @@ export function letGoOnLeave(view: NewSiteView): boolean {
 	if (view.added || view.deleted) return true;
 	return !view.folder_exists;
 }
+
+/** Cancel is offered while the job runs, except during Add site: Windows'
+ * permission prompt can't be taken back, so the site would be added anyway. */
+export function canCancel(view: NewSiteView): boolean {
+	return view.running && !view.steps.some((s) => s.id === 'add-site' && s.state === 'running');
+}

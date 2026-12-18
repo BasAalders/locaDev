@@ -31,7 +31,7 @@
 		type Step
 	} from '$lib/api';
 	import { appendCapped } from '$lib/sites/details';
-	import { letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
+	import { canCancel, letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
 	import { errorMessage } from '$lib/sites/sites';
 
 	let view = $state<NewSiteView | null | undefined>(undefined);
@@ -140,7 +140,7 @@
 				</p>
 			{/if}
 		</div>
-		{#if view?.running}
+		{#if view && canCancel(view)}
 			<div class="row">
 				<Button variant="secondary" icon={Square} loading={busy === 'cancel'} onclick={() => act('cancel', cancelNewSite, "It didn't stop")}>Cancel</Button>
 			</div>

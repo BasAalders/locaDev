@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
+import { canCancel, letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
 import type { NewSiteView, StepState, StepView } from '$lib/api';
 
 function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<NewSiteView> = {}): NewSiteView {
@@ -59,5 +59,11 @@ describe('new site progress', () => {
 		expect(letGoOnLeave(view({}, { running: false, added: true }))).toBe(true);
 		expect(letGoOnLeave(view({}, { running: false, deleted: true, folder_exists: false }))).toBe(true);
 		expect(letGoOnLeave(view({ create: 'running' }))).toBe(false);
+	});
+
+	it('offers Cancel while a step runs, not during Add site', () => {
+		expect(canCancel(view({ create: 'running' }))).toBe(true);
+		expect(canCancel(view({ create: 'done', 'add-site': 'running' }))).toBe(false);
+		expect(canCancel(view({ create: 'failed' }, { running: false }))).toBe(false);
 	});
 });

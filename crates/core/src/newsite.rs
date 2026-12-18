@@ -454,6 +454,8 @@ pub trait NewSiteEffects {
     fn release_mariadb(&mut self);
     fn ensure_database(&mut self, db: &DbNeed) -> Result<(), String>;
     fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String>;
+    /// Whether the owner pressed Cancel.
+    fn cancelled(&self) -> bool;
 }
 
 /// Runs every step in order; stops at the first that fails or is cancelled.
@@ -466,8 +468,14 @@ pub fn run(
     let mut held = false;
     let mut result = Ok(());
     for step in steps(o) {
-        fx.step(step, StepState::Running);
-        match do_step(o, t, projects_dir, fx, step, &mut held) {
+        // Also between steps: Database and Add site run no command that sees it.
+        let r = if fx.cancelled() {
+            Err(RunError::Cancelled)
+        } else {
+            fx.step(step, StepState::Running);
+            do_step(o, t, projects_dir, fx, step, &mut held)
+        };
+        match r {
             Ok(()) => fx.step(step, StepState::Done),
             Err(e) => {
                 let state = match e {
@@ -619,6 +627,10 @@ mod tests {
         fail_on: Option<&'static str>,
         cancel_on: Option<&'static str>,
         add_error: Option<String>,
+        /// The owner presses Cancel while a command containing this runs, and
+        /// the command still ends well (it was nearly done).
+        cancel_after: Option<&'static str>,
+        cancel_pressed: bool,
         /// Written into the folder when create-project runs.
         composer_json: String,
     }
@@ -632,6 +644,9 @@ mod tests {
             self.calls.push(format!("run {} {words}", step.id()));
             if self.cancel_on.is_some_and(|w| words.contains(w)) {
                 return Err(RunError::Cancelled);
+            }
+            if self.cancel_after.is_some_and(|w| words.contains(w)) {
+                self.cancel_pressed = true;
             }
             if self.fail_on.is_some_and(|w| words == w) {
                 return Err(RunError::Failed("stopped with exit code: 1".into()));
@@ -669,6 +684,9 @@ mod tests {
                 Some(e) => Err(e.clone()),
                 None => Ok(()),
             }
+        }
+        fn cancelled(&self) -> bool {
+            self.cancel_pressed
         }
     }
 
@@ -781,6 +799,36 @@ mod tests {
         assert_eq!(fx.calls.iter().filter(|c| c.starts_with("run ")).count(), 1);
         assert_eq!(count(&fx.calls, "hold"), 0);
         assert_eq!(count(&fx.calls, "release"), 0);
+    }
+
+    #[test]
+    fn a_cancel_pressed_as_the_last_command_ends_adds_no_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        let mut fx = FakeNewSite {
+            cancel_after: Some("migrate"),
+            ..Default::default()
+        };
+        let r = run(
+            &opts(Kit::None, Tests::Phpunit, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        assert_eq!(r, Err((Step::AddSite, RunError::Cancelled)));
+        assert_eq!(
+            fx.states[fx.states.len() - 2..],
+            [
+                (Step::Migrate, StepState::Done),
+                (Step::AddSite, StepState::Cancelled)
+            ]
+        );
+        assert!(
+            !fx.calls.iter().any(|c| c.starts_with("add ")),
+            "{:?}",
+            fx.calls
+        );
+        assert_eq!(count(&fx.calls, "release"), 1);
     }
 
     #[test]
