@@ -1,6 +1,7 @@
 <script lang="ts">
 	// One site: its services, its dev processes, what was not run, and live output.
 	import { onMount, tick } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listen } from '@tauri-apps/api/event';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
@@ -32,6 +33,7 @@
 	import { appendCapped, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
+	import { withoutShareParam } from '$lib/sites/share';
 	import { update } from '$lib/update';
 
 	const name = $derived(page.url.searchParams.get('name') ?? '');
@@ -143,6 +145,9 @@
 	}
 
 	onMount(() => {
+		// Used once: Back to this page must not share again.
+		const clean = withoutShareParam(page.url);
+		if (clean) replaceState(clean, {});
 		void load().then(() => readOutput());
 		// Polling only while this page is open (and only while the site is on
 		// or an install runs): nothing costs anything when it is closed.

@@ -12,3 +12,12 @@ export function canShare(site: Pick<SiteView, 'share'>, updating: boolean): bool
 	if (updating) return false;
 	return !site.share || site.share.state === 'stopped';
 }
+
+/** The page's address without `share=1`, so Back to it does not share again; null if it has none. */
+export function withoutShareParam(url: URL): string | null {
+	if (!url.searchParams.has('share')) return null;
+	const params = new URLSearchParams(url.searchParams);
+	params.delete('share');
+	const q = params.toString();
+	return url.pathname + (q ? `?${q}` : '');
+}

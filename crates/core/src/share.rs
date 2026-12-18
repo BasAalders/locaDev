@@ -15,7 +15,7 @@ use std::path::PathBuf;
 pub const SHARE_PORTS: std::ops::RangeInclusive<u16> = 47900..=47999;
 
 /// Asset extensions Vite may serve from `/resources/` and `/node_modules/`.
-pub const VITE_ASSET_EXTENSIONS: &str = "js|mjs|ts|tsx|jsx|vue|svelte|css|scss|sass|less|png|jpg|jpeg|gif|svg|webp|avif|ico|woff|woff2|ttf|otf|eot|mp4|webm";
+pub const VITE_ASSET_EXTENSIONS: &str = "js|mjs|cjs|ts|mts|cts|tsx|jsx|vue|svelte|json|css|scss|sass|less|png|jpg|jpeg|gif|svg|webp|avif|ico|woff|woff2|ttf|otf|eot|mp4|webm";
 
 /// Everything the share's nginx server needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +126,8 @@ fn vite_filter(name: &str, vite_port: u16) -> String {
 }
 
 /// The only paths handed to Vite. Everything else goes to PHP as usual.
+/// Not `/@id/<path>`: Vite reads any project file through it (`/@id/./
+/// storage/logs/laravel.log?raw`), so only its virtual modules pass.
 fn vite_locations(name: &str, vite_port: u16) -> String {
     let proxy = format!(
         "        proxy_pass https://127.0.0.1:{vite_port};
@@ -135,16 +137,27 @@ fn vite_locations(name: &str, vite_port: u16) -> String {
 "
     );
     let block = |head: &str| format!("\n    {head} {{\n{proxy}    }}\n");
-    [
+    let mut out: String = [
         "location ^~ /@vite/".to_string(),
-        "location ^~ /@id/".to_string(),
+        "location ^~ /@id/__x00__".to_string(),
         "location = /@react-refresh".to_string(),
         "location ^~ /node_modules/.vite/".to_string(),
         format!("location ~ ^/(resources|node_modules)/.+\\.({VITE_ASSET_EXTENSIONS})$"),
     ]
     .iter()
     .map(|h| block(h))
-    .collect()
+    .collect();
+    // A package's own scripts (Ziggy from vendor/tightenco/ziggy). Files
+    // published to public/vendor are served first.
+    out.push_str(
+        "
+    location ~ ^/vendor/.+\\.(js|mjs|css)$ {
+        try_files $uri @vite;
+    }
+",
+    );
+    out.push_str(&block("location @vite"));
+    out
 }
 
 /// `cloudflared tunnel …` for one share: its own empty config, metrics on
@@ -161,6 +174,8 @@ pub fn tunnel_spec(dirs: &DataDirs, name: &str, port: u16) -> ProcSpec {
             dirs.cloudflared_config().to_string_lossy().into_owned(),
             "--metrics".into(),
             "127.0.0.1:0".into(),
+            "--loglevel".into(),
+            "info".into(),
             "--url".into(),
             format!("http://127.0.0.1:{port}"),
         ],
@@ -276,6 +291,18 @@ mod tests {
     }
 
     #[test]
+    fn the_raw_path_guard_ignores_the_query_and_refuses_dot_and_double_slash() {
+        for c in [render_share(&ctx(None)), render_share(&ctx(Some(5174)))] {
+            assert!(
+                c.contains(
+                    "if ($request_uri ~* \"^[^?]*(\\.\\.|%2e|%2f|%5c|\\x5c|/\\./|//)\") {\n        return 403;"
+                ),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
     fn share_conf_without_vite_proxies_nothing() {
         let c = render_share(&ctx(None));
         assert!(!c.contains("proxy_pass"));
@@ -292,9 +319,11 @@ mod tests {
         assert!(c.contains("proxy_pass https://127.0.0.1:5174;"));
         assert!(c.contains("proxy_set_header Host shop.bas:5174;"));
         assert!(c.contains("location ^~ /@fs/ {\n        return 403;"));
-        assert!(c.contains("if ($request_uri ~* \"(\\.\\.|%2e|%2f|%5c)\") {\n        return 403;"));
         assert!(c.contains("location ^~ /@vite/ {"));
-        assert!(c.contains("location ^~ /@id/ {"));
+        // Only Vite's virtual modules: /@id/./<any project file> is Vite's
+        // file access by another name.
+        assert!(c.contains("location ^~ /@id/__x00__ {"));
+        assert!(!c.contains("location ^~ /@id/ {"));
         assert!(c.contains("location = /@react-refresh {"));
         assert!(c.contains("location ^~ /node_modules/.vite/ {"));
         let assets =
@@ -302,11 +331,16 @@ mod tests {
         assert!(c.contains(&assets), "{c}");
         assert_eq!(
             VITE_ASSET_EXTENSIONS,
-            "js|mjs|ts|tsx|jsx|vue|svelte|css|scss|sass|less|png|jpg|jpeg|gif|svg|webp|avif|ico|woff|woff2|ttf|otf|eot|mp4|webm"
+            "js|mjs|cjs|ts|mts|cts|tsx|jsx|vue|svelte|json|css|scss|sass|less|png|jpg|jpeg|gif|svg|webp|avif|ico|woff|woff2|ttf|otf|eot|mp4|webm"
         );
+        // Published files in public/vendor win; else Vite serves the package's file.
+        assert!(
+            c.contains("location ~ ^/vendor/.+\\.(js|mjs|css)$ {\n        try_files $uri @vite;")
+        );
+        assert!(c.contains("location @vite {"));
         // Each proxied location goes to this site's Vite and nowhere else.
-        assert_eq!(c.matches("proxy_pass").count(), 5);
-        assert_eq!(c.matches("proxy_pass https://127.0.0.1:5174;").count(), 5);
+        assert_eq!(c.matches("proxy_pass").count(), 6);
+        assert_eq!(c.matches("proxy_pass https://127.0.0.1:5174;").count(), 6);
         // The dotfile guard comes before the asset regex (first regex wins).
         let dot = c.find("location ~ /\\.(?!well-known)").unwrap();
         let asset = c.find("location ~ ^/(resources").unwrap();
@@ -328,6 +362,9 @@ mod tests {
                 d.cloudflared_config().to_string_lossy().into_owned(),
                 "--metrics".into(),
                 "127.0.0.1:0".into(),
+                // The link is logged at info: TUNNEL_LOGLEVEL must not hide it.
+                "--loglevel".into(),
+                "info".into(),
                 "--url".into(),
                 "http://127.0.0.1:47900".into(),
             ]

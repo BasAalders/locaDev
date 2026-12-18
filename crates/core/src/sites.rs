@@ -628,10 +628,19 @@ impl<E: Effects> Sites<E> {
         let mut reload = Ok(());
         if let ShareState::On { .. } = state {
             let _ = std::fs::remove_file(self.share_file(name));
-            reload = self.effects.nginx_reload();
+            reload = self
+                .effects
+                .nginx_test()
+                .map_err(|e| format!("nginx refused the settings without the share:\n{e}"))
+                .and_then(|()| {
+                    self.effects
+                        .nginx_reload()
+                        .map_err(|e| format!("nginx did not reload: {e}"))
+                });
         }
+        // The tunnel goes whatever nginx said: the link dies either way.
         self.effects.stop_tunnel(name);
-        reload.map_err(|e| SiteError::Other(format!("nginx did not reload: {e}")))
+        reload.map_err(SiteError::Other)
     }
 }
 
@@ -1407,7 +1416,8 @@ mod tests {
         t.sites.set_on("shop", false).unwrap();
         let c = &t.sites.effects.calls;
         let untunnel = c.iter().position(|x| x == "untunnel shop").unwrap();
-        let test = c.iter().position(|x| x == "nginx -t").unwrap();
+        // The site's own off steps come after the share's test and reload.
+        let test = c.iter().rposition(|x| x == "nginx -t").unwrap();
         assert!(untunnel < test, "{c:?}");
         assert!(share_files(&t).is_empty());
         assert!(t.sites.shares.is_empty());
@@ -1423,7 +1433,8 @@ mod tests {
         t.sites.remove("shop").unwrap();
         let c = &t.sites.effects.calls;
         let untunnel = c.iter().position(|x| x == "untunnel shop").unwrap();
-        let test = c.iter().position(|x| x == "nginx -t").unwrap();
+        // The site's own off steps come after the share's test and reload.
+        let test = c.iter().rposition(|x| x == "nginx -t").unwrap();
         assert!(untunnel < test, "{c:?}");
         assert!(files_in(&t.sites.dirs.nginx_sites()).is_empty());
         assert!(t.sites.shares.is_empty());
@@ -1490,7 +1501,10 @@ mod tests {
         t.sites.finish_share("shop", LINK).unwrap();
         t.sites.effects.calls.clear();
         t.sites.stop_share("shop").unwrap();
-        assert_eq!(t.sites.effects.calls, ["reload", "untunnel shop"]);
+        assert_eq!(
+            t.sites.effects.calls,
+            ["nginx -t", "reload", "untunnel shop"]
+        );
         assert!(share_files(&t).is_empty());
         assert!(t.sites.on.contains("shop"), "the site stays on");
     }

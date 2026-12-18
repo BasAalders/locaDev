@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ShareView, SiteView } from '$lib/api';
-import { canShare, shareLabel } from '$lib/sites/share';
+import { canShare, shareLabel, withoutShareParam } from '$lib/sites/share';
 
 const view = (state: ShareView['state']): ShareView => ({
 	state,
@@ -42,5 +42,15 @@ describe('canShare', () => {
 	it('is true again once sharing stopped (Share again)', () => {
 		expect(canShare(site(view('stopped')), false)).toBe(true);
 		expect(canShare(site(view('stopped')), true)).toBe(false);
+	});
+});
+
+describe('withoutShareParam', () => {
+	it('drops share=1 so going back to the page does not share again', () => {
+		expect(withoutShareParam(new URL('http://x/site?name=shop&share=1'))).toBe('/site?name=shop');
+		expect(withoutShareParam(new URL('http://x/site?share=1&name=my%20shop'))).toBe('/site?name=my+shop');
+	});
+	it('is null when there is nothing to drop', () => {
+		expect(withoutShareParam(new URL('http://x/site?name=shop'))).toBeNull();
 	});
 });
