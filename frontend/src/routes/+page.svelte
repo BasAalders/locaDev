@@ -1,7 +1,9 @@
 <script lang="ts">
-	// Sites (mockup A, the list): Add folder, one row per site, on/off switch.
+	// Sites: Add folder, then the sites in the chosen layout (design §6.14):
+	// List (mockup A, a row each), Cards (B) or Split (C: the list on the
+	// left, the chosen site's details on the right).
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listen } from '@tauri-apps/api/event';
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -18,7 +20,9 @@
 	import Input from 'family-ui/ui/Input.svelte';
 	import Modal from 'family-ui/ui/Modal.svelte';
 	import Skeleton from 'family-ui/ui/Skeleton.svelte';
+	import LayoutMenu from 'family-ui/appearance/LayoutMenu.svelte';
 	import { toast } from 'family-ui/stores/toast';
+	import { appearance, layoutFor } from '$lib/appearance/settings';
 	import {
 		listSites,
 		newSiteStatus,
@@ -37,6 +41,9 @@
 	} from '$lib/api';
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
+	import SiteCard from '$lib/sites/SiteCard.svelte';
+	import SiteDetails from '$lib/sites/SiteDetails.svelte';
+	import { pickSelected } from '$lib/sites/layout';
 	import InsideDialog from '$lib/sites/InsideDialog.svelte';
 	import { update } from '$lib/update';
 	import { addFolder, addFolders, chooseAdd, errorMessage, setupAction, summary } from '$lib/sites/sites';
@@ -56,6 +63,36 @@
 	let rename = $state<{ path: string; taken: string | null; value: string; error: string | null } | null>(null);
 	// Remove: confirm first.
 	let removing = $state<SiteView | null>(null);
+
+	const chosenView = $derived(layoutFor($appearance, 'sites').options.view ?? 'list');
+	// Split needs room for two columns; narrower windows show the List.
+	let width = $state(1200);
+	const view = $derived(chosenView === 'split' && width < 900 ? 'list' : chosenView);
+
+	// Split: the chosen site is kept in the URL (/?site=shop).
+	let wanted = $state<string | null>(page.url.searchParams.get('site'));
+	const selected = $derived(sites ? pickSelected(sites.map((s) => s.name), wanted) : null);
+
+	function select(name: string) {
+		wanted = name;
+		replaceState(`/?site=${encodeURIComponent(name)}`, {});
+	}
+
+	/** The same actions for a row and a card. */
+	function actions(site: SiteView) {
+		return {
+			site,
+			busy: !!busy[site.name],
+			updating: !!$update?.running,
+			ontoggle: (on: boolean) => toggle(site, on),
+			onopen: () => act(() => openSite(site.name), "The site didn't open"),
+			onshare: () => goto(`/site?name=${encodeURIComponent(site.name)}${site.share ? '' : '&share=1'}`),
+			onfolder: () => act(() => openFolder(site.name), "The folder didn't open"),
+			onterminal: () => act(() => openTerminal(site.name), "The terminal didn't open"),
+			onphpstorm: () => act(() => openInPhpStorm(site.name), "PhpStorm didn't open"),
+			onremove: () => (removing = site)
+		};
+	}
 
 	async function load() {
 		loadError = null;
@@ -196,6 +233,8 @@
 	});
 </script>
 
+<svelte:window bind:innerWidth={width} />
+
 <div class="page">
 	<div class="page-head">
 		<div>
@@ -203,6 +242,7 @@
 			<p>{sites ? summary(sites) : 'Each folder you add becomes https://<name>.bas.'}</p>
 		</div>
 		<div class="row">
+			<LayoutMenu slot="sites" />
 			<Button variant="secondary" icon={Plus} disabled={!!making?.running} title={making?.running ? 'A new site is being made' : undefined} onclick={() => (newOpen = true)}>New Laravel site</Button>
 			<Button variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 		</div>
@@ -251,27 +291,52 @@
 		</Alert>
 	{/if}
 
-	<div class="card">
-		{#if loadError}
-			<EmptyState icon={CircleX} tone="danger" title="The sites didn't load">
-				{loadError}
-				{#snippet actions()}
-					<Button size="sm" icon={RefreshCw} onclick={load}>Try again</Button>
-				{/snippet}
-			</EmptyState>
-		{:else if !sites}
-			<div class="card-body stack-14" aria-label="Loading sites">
-				{#each [0, 1, 2] as i (i)}<Skeleton height="36px" />{/each}
-			</div>
-		{:else if sites.length === 0}
-			<EmptyState icon={Globe} title="No sites yet">
-				Add a project folder, or drop one on this window. It becomes https://&lt;name&gt;.bas and starts off.
-				{#snippet actions()}
-					<Button size="sm" variant="secondary" icon={Plus} disabled={!!making?.running} onclick={() => (newOpen = true)}>New Laravel site</Button>
-					<Button size="sm" variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
-				{/snippet}
-			</EmptyState>
-		{:else}
+	{#if loadError || !sites || sites.length === 0}
+		<div class="card">
+			{#if loadError}
+				<EmptyState icon={CircleX} tone="danger" title="The sites didn't load">
+					{loadError}
+					{#snippet actions()}
+						<Button size="sm" icon={RefreshCw} onclick={load}>Try again</Button>
+					{/snippet}
+				</EmptyState>
+			{:else if !sites}
+				<div class="card-body stack-14" aria-label="Loading sites">
+					{#each [0, 1, 2] as i (i)}<Skeleton height="36px" />{/each}
+				</div>
+			{:else}
+				<EmptyState icon={Globe} title="No sites yet">
+					Add a project folder, or drop one on this window. It becomes https://&lt;name&gt;.bas and starts off.
+					{#snippet actions()}
+						<Button size="sm" variant="secondary" icon={Plus} disabled={!!making?.running} onclick={() => (newOpen = true)}>New Laravel site</Button>
+						<Button size="sm" variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
+					{/snippet}
+				</EmptyState>
+			{/if}
+		</div>
+	{:else if view === 'cards'}
+		<div class="cards" aria-label="Sites">
+			{#each sites as site (site.name)}
+				<SiteCard {...actions(site)} />
+			{/each}
+		</div>
+	{:else if view === 'split' && selected}
+		<div class="split">
+			<nav class="card split-list" aria-label="Sites">
+				{#each sites as site (site.name)}
+					<button type="button" class="split-item" aria-current={site.name === selected ? 'true' : undefined} onclick={() => select(site.name)}>
+						<span class="dot" class:on={site.on} role="img" aria-label={site.on ? 'On' : 'Off'}></span>
+						<span class="split-name">{site.name}</span>
+						{#if site.share}<span class="split-badge">{site.share.state === 'on' ? 'shared' : site.share.state === 'starting' ? 'sharing…' : 'share stopped'}</span>{/if}
+					</button>
+				{/each}
+			</nav>
+			<section class="split-details" aria-label="Details of {selected}">
+				<SiteDetails name={selected} compact />
+			</section>
+		</div>
+	{:else}
+		<div class="card">
 			<div class="table-wrap">
 				<table class="table">
 					<thead>
@@ -279,25 +344,13 @@
 					</thead>
 					<tbody>
 						{#each sites as site (site.name)}
-							<SiteRow
-								{site}
-								busy={!!busy[site.name]}
-								updating={!!$update?.running}
-								ontoggle={(on) => toggle(site, on)}
-								onopen={() => act(() => openSite(site.name), "The site didn't open")}
-								onshare={() =>
-									goto(`/site?name=${encodeURIComponent(site.name)}${site.share ? '' : '&share=1'}`)}
-								onfolder={() => act(() => openFolder(site.name), "The folder didn't open")}
-								onterminal={() => act(() => openTerminal(site.name), "The terminal didn't open")}
-								onphpstorm={() => act(() => openInPhpStorm(site.name), "PhpStorm didn't open")}
-								onremove={() => (removing = site)}
-							/>
+							<SiteRow {...actions(site)} />
 						{/each}
 					</tbody>
 				</table>
 			</div>
-		{/if}
-	</div>
+		</div>
+	{/if}
 </div>
 
 <Modal open={!!rename} title={rename?.taken ? "Choose another name" : "Choose a name"} onclose={() => (rename = null)}>
@@ -349,3 +402,84 @@
 />
 
 <NewSiteDialog bind:open={newOpen} onclose={() => (newOpen = false)} />
+
+<style>
+	.cards {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+		gap: 16px;
+	}
+	.split {
+		display: grid;
+		grid-template-columns: 280px minmax(0, 1fr);
+		gap: var(--space-6);
+		align-items: start;
+	}
+	.split-list {
+		position: sticky;
+		top: 0;
+		display: grid;
+		gap: 2px;
+		padding: 8px;
+		max-height: calc(100dvh - 160px);
+		overflow: auto;
+	}
+	.split-item {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		width: 100%;
+		padding: 9px 10px;
+		border: 0;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--text);
+		font: inherit;
+		font-size: var(--text-sm);
+		text-align: left;
+		cursor: pointer;
+	}
+	.split-item:hover {
+		background: var(--bg-subtle);
+	}
+	.split-item[aria-current='true'] {
+		background: var(--bg-subtle);
+		font-weight: var(--weight-semibold);
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.split-item:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.split-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.dot {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		border: 1.5px solid var(--text-faint);
+		box-sizing: border-box;
+	}
+	.dot.on {
+		border: 0;
+		background: var(--success);
+	}
+	.split-badge {
+		margin-left: auto;
+		flex: none;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		padding: 1px 6px;
+		border-radius: var(--radius-sm);
+		background: var(--accent);
+		color: var(--accent-fg);
+	}
+	.split-details {
+		min-width: 0;
+	}
+</style>

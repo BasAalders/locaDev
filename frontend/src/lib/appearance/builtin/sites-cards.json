@@ -1,0 +1,11 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.sites-cards",
+  "page": "sites",
+  "name": "Cards",
+  "description": "A card per site",
+  "options": {
+    "view": "cards"
+  }
+}
