@@ -4,6 +4,7 @@
 pub mod config;
 pub mod control;
 pub mod db;
+pub mod dbclient;
 pub mod devscript;
 pub mod env;
 pub mod envfile;
