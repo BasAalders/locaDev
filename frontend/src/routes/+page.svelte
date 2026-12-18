@@ -22,6 +22,7 @@
 	import {
 		listSites,
 		newSiteStatus,
+		type Inside,
 		type NewSiteView,
 		openFolder,
 		openInPhpStorm,
@@ -36,7 +37,8 @@
 	} from '$lib/api';
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
-	import { addFolder, addFolders, errorMessage, setupAction, summary } from '$lib/sites/sites';
+	import InsideDialog from '$lib/sites/InsideDialog.svelte';
+	import { addFolder, addFolders, chooseAdd, errorMessage, setupAction, summary } from '$lib/sites/sites';
 
 	let sites = $state<SiteView[] | null>(null);
 	let loadError = $state<string | null>(null);
@@ -49,6 +51,7 @@
 	let making = $state<NewSiteView | null>(null);
 
 	// Name clash: ask for another name.
+	let inside = $state<{ path: string; inside: Inside } | null>(null);
 	let rename = $state<{ path: string; taken: string | null; value: string; error: string | null } | null>(null);
 	// Remove: confirm first.
 	let removing = $state<SiteView | null>(null);
@@ -99,9 +102,19 @@
 		await load();
 	}
 
+	/** Add folder: a folder that holds projects asks first (design 2026-12-18). */
+	async function startAdd(path: string) {
+		adding = true;
+		const c = await chooseAdd(path);
+		adding = false;
+		// Can't look inside: add the folder as before; adding reports its own problem.
+		if (c.kind === 'inside') inside = { path, inside: c.inside };
+		else await add(path);
+	}
+
 	async function chooseFolder() {
 		const picked = await pickFolder({ directory: true, multiple: false, title: 'Add a folder as a site' });
-		if (typeof picked === 'string') await add(picked);
+		if (typeof picked === 'string') await startAdd(picked);
 	}
 
 	async function toggle(site: SiteView, on: boolean) {
@@ -174,7 +187,7 @@
 			.onDragDropEvent(async (e) => {
 				if (e.payload.type !== 'drop') return;
 				const paths = e.payload.paths;
-				if (paths.length === 1) return add(paths[0]!);
+				if (paths.length === 1) return startAdd(paths[0]!);
 				if (paths.length > 1) await addMany(paths);
 			})
 			.then((u) => stops.push(u));
@@ -314,5 +327,21 @@
 		<Button variant="danger" onclick={confirmRemove}>Remove</Button>
 	{/snippet}
 </Modal>
+
+<InsideDialog
+	folder={inside?.path ?? null}
+	inside={inside?.inside ?? null}
+	busy={adding}
+	onAdd={async (paths) => {
+		inside = null;
+		await addMany(paths);
+	}}
+	onAddFolder={async () => {
+		const path = inside?.path;
+		inside = null;
+		if (path) await add(path);
+	}}
+	onCancel={() => (inside = null)}
+/>
 
 <NewSiteDialog bind:open={newOpen} onclose={() => (newOpen = false)} />

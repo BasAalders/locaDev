@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-const { addFolder, addFolders, errorMessage, suggestName, summary, switchLabel } = await import('../../src/lib/sites/sites');
+const { addFolder, addFolders, addLabel, chooseAdd, errorMessage, suggestName, summary, switchLabel, ticked } = await import('../../src/lib/sites/sites');
 
 const site = (name: string, on = false) => ({ name, url: `https://${name}.bas`, path: `C:\\p\\${name}`, php: '8.4', on, services: [] });
 
@@ -78,5 +78,42 @@ describe('setup on the Sites page', () => {
 		expect(setupAction(st(true, true))).toBe('redirect');
 		expect(setupAction(st(true, false))).toBe('offer');
 		expect(setupAction(st(false, false))).toBe(null);
+	});
+});
+
+const inner = (name: string, added = false) => ({ path: `C:\\p\\${name}`, name, added });
+
+describe('add the projects inside', () => {
+	it('project folder adds directly', async () => {
+		invoke.mockResolvedValueOnce({ isProject: true, projects: [] });
+		expect(await chooseAdd('C:\\p\\shop')).toEqual({ kind: 'one' });
+		expect(invoke).toHaveBeenCalledWith('look_inside', { path: 'C:\\p\\shop' });
+	});
+
+	it('plain folder without projects adds directly', async () => {
+		invoke.mockResolvedValueOnce({ isProject: false, projects: [] });
+		expect(await chooseAdd('C:\\p')).toEqual({ kind: 'one' });
+	});
+
+	it('folder of projects asks', async () => {
+		const inside = { isProject: false, projects: [inner('blog'), inner('shop')] };
+		invoke.mockResolvedValueOnce(inside);
+		expect(await chooseAdd('C:\\p')).toEqual({ kind: 'inside', inside });
+	});
+
+	it('look failure falls back to add', async () => {
+		invoke.mockRejectedValueOnce("C:\\x can't be read");
+		expect(await chooseAdd('C:\\x')).toEqual({ kind: 'error', message: "C:\\x can't be read" });
+	});
+
+	it('ticked skips added and unticked', () => {
+		const list = [inner('blog'), inner('crm', true), inner('shop')];
+		expect(ticked(list, new Set(['C:\\p\\shop']))).toEqual(['C:\\p\\blog']);
+		expect(ticked([inner('a', true), inner('b', true)], new Set())).toEqual([]);
+	});
+
+	it('addLabel counts sites', () => {
+		expect(addLabel(1)).toBe('Add 1 site');
+		expect(addLabel(7)).toBe('Add 7 sites');
 	});
 });

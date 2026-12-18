@@ -1,5 +1,5 @@
 // Sites page logic, kept out of the components so it can be tested.
-import { addSite, addSites, type SetupStatus, type SiteView } from '$lib/api';
+import { addSite, addSites, lookInside, type Inner, type Inside, type SetupStatus, type SiteView } from '$lib/api';
 
 export type AddOutcome =
 	| { kind: 'added'; name: string }
@@ -68,3 +68,24 @@ export async function addFolders(paths: string[]): Promise<{ added: string[]; pr
 	});
 	return { added, problems };
 }
+
+/** What Add folder does with a folder: add it, or ask about the projects inside. */
+export type Choice = { kind: 'one' } | { kind: 'inside'; inside: Inside } | { kind: 'error'; message: string };
+
+/** Asks only when the folder is not a project but holds projects. */
+export async function chooseAdd(path: string): Promise<Choice> {
+	try {
+		const inside = await lookInside(path);
+		if (!inside.isProject && inside.projects.length > 0) return { kind: 'inside', inside };
+		return { kind: 'one' };
+	} catch (e) {
+		return { kind: 'error', message: errorMessage(e) };
+	}
+}
+
+/** Paths to add: projects not already a site and not unticked. */
+export function ticked(projects: Inner[], unticked: Set<string>): string[] {
+	return projects.filter((p) => !p.added && !unticked.has(p.path)).map((p) => p.path);
+}
+
+export const addLabel = (n: number) => `Add ${n} ${n === 1 ? 'site' : 'sites'}`;
