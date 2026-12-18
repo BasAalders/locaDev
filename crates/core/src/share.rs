@@ -143,6 +143,8 @@ fn vite_locations(name: &str, vite_port: u16) -> String {
         "location = /@react-refresh".to_string(),
         "location ^~ /node_modules/.vite/".to_string(),
         format!("location ~ ^/(resources|node_modules)/.+\\.({VITE_ASSET_EXTENSIONS})$"),
+        // Translations laravel-vue-i18n imports; lang/*.php stays with PHP.
+        "location ~ ^/lang/.+\\.json$".to_string(),
     ]
     .iter()
     .map(|h| block(h))
@@ -339,9 +341,11 @@ mod tests {
             c.contains("location ~ ^/vendor/.+\\.(js|mjs|css)$ {\n        try_files $uri @vite;")
         );
         assert!(c.contains("location @vite {"));
+        // laravel-vue-i18n imports lang/*.json; never lang/*.php.
+        assert!(c.contains("location ~ ^/lang/.+\\.json$ {"));
         // Each proxied location goes to this site's Vite and nowhere else.
-        assert_eq!(c.matches("proxy_pass").count(), 6);
-        assert_eq!(c.matches("proxy_pass https://127.0.0.1:5174;").count(), 6);
+        assert_eq!(c.matches("proxy_pass").count(), 7);
+        assert_eq!(c.matches("proxy_pass https://127.0.0.1:5174;").count(), 7);
         // The dotfile guard comes before the asset regex (first regex wins).
         let dot = c.find("location ~ /\\.(?!well-known)").unwrap();
         let asset = c.find("location ~ ^/(resources").unwrap();
