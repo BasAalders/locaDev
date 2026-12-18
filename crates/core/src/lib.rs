@@ -18,6 +18,7 @@ pub mod names;
 pub mod newsite;
 pub mod nginx;
 pub mod paths;
+pub mod pathswitch;
 pub mod php;
 pub mod phpini;
 pub mod phpmgr;

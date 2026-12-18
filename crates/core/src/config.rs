@@ -37,6 +37,17 @@ pub struct Settings {
     pub share_notice_shown: bool,
     /// Sites to turn back on after a self-update restart; then cleared.
     pub resume_after_update: Vec<String>,
+    /// Set while locaDev's tools are first on PATH (design §6.14).
+    pub path_switch: Option<PathSwitch>,
+}
+
+/// The PATH switch is on: which snapshot Restore puts back, and whether the
+/// system PATH was changed too.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PathSwitch {
+    /// File name in `path-backups\`.
+    pub snapshot: String,
+    pub system_changed: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +59,7 @@ impl Default for Settings {
             tray_notice_shown: false,
             share_notice_shown: false,
             resume_after_update: Vec::new(),
+            path_switch: None,
         }
     }
 }
