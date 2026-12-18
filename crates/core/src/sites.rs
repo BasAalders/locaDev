@@ -11,6 +11,7 @@ use crate::php;
 use crate::plan;
 use crate::project::inspect;
 use crate::services::{DbNeed, Service};
+use crate::share::{SHARE_PORTS, ShareCtx, link_host, render_share, vite_origin};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,30 @@ pub trait Effects {
     -> Vec<String>;
     /// Stops every dev process of the site.
     fn stop_dev(&mut self, site: &str);
+    /// Starts cloudflared for the site's share server on `port`.
+    fn start_tunnel(&mut self, name: &str, port: u16) -> Result<(), String>;
+    /// Ends the site's cloudflared (nothing if none runs).
+    fn stop_tunnel(&mut self, name: &str);
+    /// Nothing listens on `127.0.0.1:<port>`.
+    fn port_free(&self, port: u16) -> bool;
+}
+
+/// A site's share to phone (design §6.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareState {
+    /// cloudflared runs; its link is not known yet.
+    Starting { port: u16 },
+    /// The share server is up at `port`, reachable at `url`. `vite`: the
+    /// site's Vite is proxied.
+    On { port: u16, url: String, vite: bool },
+}
+
+impl ShareState {
+    pub fn port(&self) -> u16 {
+        match self {
+            ShareState::Starting { port } | ShareState::On { port, .. } => *port,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +95,8 @@ pub struct Sites<E: Effects> {
     pub dev_errors: BTreeMap<String, Vec<String>>,
     /// Services kept running for work that is not a site (New Laravel site).
     pub held: BTreeSet<Service>,
+    /// Sites being shared or about to be.
+    pub shares: BTreeMap<String, ShareState>,
     pub effects: E,
 }
 
@@ -85,9 +112,18 @@ impl<E: Effects> Sites<E> {
             needs: BTreeMap::new(),
             dev_errors: BTreeMap::new(),
             held: BTreeSet::new(),
+            shares: BTreeMap::new(),
             effects,
         };
         std::fs::create_dir_all(sites.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
+        // Shares end when locaDev ends: their nginx files go too.
+        if let Ok(entries) = std::fs::read_dir(sites.dirs.nginx_sites()) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().ends_with(".share.conf") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         for site in &sites.cfg.sites {
             sites.write_off(site)?;
         }
@@ -321,6 +357,7 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        let _ = self.stop_share(name);
         self.set_on(name, false)?;
         let before = self.cfg.clone();
         self.cfg.sites.retain(|s| s.name != name);
@@ -353,6 +390,10 @@ impl<E: Effects> Sites<E> {
         };
         if self.on.contains(name) == on {
             return Ok(());
+        }
+        if !on {
+            // The link dies before the site's own off steps.
+            let _ = self.stop_share(name);
         }
         let file = self.vhost_file(name);
         let previous = std::fs::read_to_string(&file).ok();
@@ -473,6 +514,127 @@ impl<E: Effects> Sites<E> {
     }
 }
 
+impl<E: Effects> Sites<E> {
+    /// `nginx/sites/<name>.share.conf`. Names have no dot, so this never
+    /// clashes with a site's own `<name>.conf`.
+    pub fn share_file(&self, name: &str) -> PathBuf {
+        self.dirs.nginx_sites().join(format!("{name}.share.conf"))
+    }
+
+    /// Step 1 of Share, under the sites lock: turns the site on if it is off,
+    /// picks a free port and starts cloudflared. The link comes later
+    /// (`finish_share`, or `abandon_share` when none comes).
+    pub fn begin_share(&mut self, name: &str) -> Result<u16, SiteError> {
+        if self.cfg.site(name).is_none() {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        }
+        if self.shares.contains_key(name) {
+            return Err(SiteError::Other(format!("{name}.bas is already shared")));
+        }
+        let taken: BTreeSet<u16> = self.shares.values().map(ShareState::port).collect();
+        let port = SHARE_PORTS
+            .clone()
+            .find(|p| !taken.contains(p) && self.effects.port_free(*p))
+            .ok_or_else(|| {
+                SiteError::Other(format!(
+                    "no free port for sharing: {} to {} are all in use",
+                    SHARE_PORTS.start(),
+                    SHARE_PORTS.end()
+                ))
+            })?;
+        self.set_on(name, true)?;
+        self.effects
+            .start_tunnel(name, port)
+            .map_err(|e| SiteError::Other(format!("cloudflared did not start: {e}")))?;
+        self.shares
+            .insert(name.to_string(), ShareState::Starting { port });
+        Ok(port)
+    }
+
+    /// Step 3 of Share, under the sites lock: the share server for the link
+    /// cloudflared gave. Any failure leaves no file, no tunnel and no share.
+    pub fn finish_share(&mut self, name: &str, url: &str) -> Result<(), SiteError> {
+        let Some(ShareState::Starting { port }) = self.shares.get(name).cloned() else {
+            return Err(SiteError::Other(format!("sharing {name}.bas was stopped")));
+        };
+        let result = self.write_share(name, port, url);
+        match result {
+            Ok(vite) => {
+                self.shares.insert(
+                    name.to_string(),
+                    ShareState::On {
+                        port,
+                        url: url.to_string(),
+                        vite,
+                    },
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(self.share_file(name));
+                self.effects.stop_tunnel(name);
+                self.shares.remove(name);
+                Err(SiteError::Other(e))
+            }
+        }
+    }
+
+    /// Writes, tests and loads the share server. `Ok(true)`: Vite is proxied.
+    fn write_share(&mut self, name: &str, port: u16, url: &str) -> Result<bool, String> {
+        let host = link_host(url)
+            .ok_or_else(|| format!("Cloudflare gave a link locaDev does not use: {url}"))?
+            .to_string();
+        let site = self
+            .cfg
+            .site(name)
+            .cloned()
+            .ok_or_else(|| format!("there is no site called {name}"))?;
+        let vite_port = std::fs::read_to_string(site.path.join("public").join("hot"))
+            .ok()
+            .and_then(|hot| vite_origin(&hot, name));
+        let ctx = ShareCtx {
+            name: site.name.clone(),
+            root: nginx::web_root(&site.path),
+            php_ports: php::pool_ports(&site.php, php::WORKERS),
+            port,
+            host,
+            vite_port,
+        };
+        std::fs::write(self.share_file(name), render_share(&ctx))
+            .map_err(io("write the share's nginx file"))?;
+        self.effects
+            .nginx_test()
+            .map_err(|e| format!("nginx refused the share's settings:\n{e}"))?;
+        self.effects
+            .nginx_reload()
+            .map_err(|e| format!("nginx did not reload: {e}"))?;
+        Ok(vite_port.is_some())
+    }
+
+    /// No link came: ends cloudflared and forgets the share. A share that is
+    /// already on is left alone. The site stays on.
+    pub fn abandon_share(&mut self, name: &str) {
+        if let Some(ShareState::Starting { .. }) = self.shares.get(name) {
+            self.shares.remove(name);
+            self.effects.stop_tunnel(name);
+        }
+    }
+
+    /// Stop sharing: the share server goes, then the tunnel. The site stays on.
+    pub fn stop_share(&mut self, name: &str) -> Result<(), SiteError> {
+        let Some(state) = self.shares.remove(name) else {
+            return Ok(());
+        };
+        let mut reload = Ok(());
+        if let ShareState::On { .. } = state {
+            let _ = std::fs::remove_file(self.share_file(name));
+            reload = self.effects.nginx_reload();
+        }
+        self.effects.stop_tunnel(name);
+        reload.map_err(|e| SiteError::Other(format!("nginx did not reload: {e}")))
+    }
+}
+
 fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
     move |e| format!("could not {what}: {e}")
 }
@@ -491,6 +653,7 @@ mod tests {
         nginx_test_fails: bool,
         fail_service: Option<Service>,
         dev_errors: Vec<String>,
+        busy_ports: Vec<u16>,
     }
 
     impl Effects for Fake {
@@ -563,6 +726,16 @@ mod tests {
         }
         fn stop_dev(&mut self, site: &str) {
             self.calls.push(format!("stop dev {site}"));
+        }
+        fn start_tunnel(&mut self, name: &str, port: u16) -> Result<(), String> {
+            self.calls.push(format!("tunnel {name} {port}"));
+            Ok(())
+        }
+        fn stop_tunnel(&mut self, name: &str) {
+            self.calls.push(format!("untunnel {name}"));
+        }
+        fn port_free(&self, port: u16) -> bool {
+            !self.busy_ports.contains(&port)
         }
     }
 
@@ -1099,5 +1272,233 @@ mod tests {
             again.effects.calls.is_empty(),
             "nginx is not running yet at start"
         );
+    }
+
+    const LINK: &str = "https://brave-lion-x7.trycloudflare.com";
+
+    fn share_files(t: &T) -> Vec<String> {
+        files_in(&t.sites.dirs.nginx_sites())
+            .into_iter()
+            .filter(|f| f.ends_with(".share.conf"))
+            .collect()
+    }
+
+    #[test]
+    fn sharing_an_off_site_turns_it_on_first() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        assert_eq!(t.sites.begin_share("shop").unwrap(), 47900);
+        assert_eq!(
+            t.sites.effects.calls,
+            ["nginx -t", "start 8.4", "reload", "tunnel shop 47900"]
+        );
+        assert!(t.sites.on.contains("shop"));
+        assert_eq!(
+            t.sites.shares.get("shop"),
+            Some(&ShareState::Starting { port: 47900 })
+        );
+    }
+
+    #[test]
+    fn a_busy_share_port_is_skipped() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.add(&t.projects.join("blog"), None).unwrap();
+        t.sites.effects.busy_ports = vec![47900];
+        assert_eq!(t.sites.begin_share("shop").unwrap(), 47901);
+        assert_eq!(t.sites.begin_share("blog").unwrap(), 47902);
+    }
+
+    #[test]
+    fn finish_writes_the_share_file_tests_and_reloads() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.finish_share("shop", LINK).unwrap();
+        let conf = std::fs::read_to_string(t.sites.share_file("shop")).unwrap();
+        assert!(conf.contains("fastcgi_param HTTP_HOST brave-lion-x7.trycloudflare.com;"));
+        assert!(conf.contains("listen 127.0.0.1:47900;"));
+        assert_eq!(t.sites.effects.calls, ["nginx -t", "reload"]);
+        assert_eq!(
+            t.sites.shares.get("shop"),
+            Some(&ShareState::On {
+                port: 47900,
+                url: LINK.into(),
+                vite: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_share_refused_by_nginx_leaves_nothing() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.effects.nginx_test_fails = true;
+        t.sites.effects.calls.clear();
+        let err = t.sites.finish_share("shop", LINK).unwrap_err();
+        assert!(err.to_string().contains("[emerg] bad"), "{err}");
+        assert!(share_files(&t).is_empty());
+        assert!(t.sites.effects.calls.contains(&"untunnel shop".to_string()));
+        assert!(t.sites.shares.is_empty());
+        assert!(t.sites.on.contains("shop"), "the site stays on");
+    }
+
+    #[test]
+    fn a_share_without_a_link_leaves_nothing() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.abandon_share("shop");
+        assert_eq!(t.sites.effects.calls, ["untunnel shop"]);
+        assert!(share_files(&t).is_empty());
+        assert!(t.sites.shares.is_empty());
+        assert!(
+            t.sites.on.contains("shop"),
+            "Share turned it on; it stays on"
+        );
+    }
+
+    #[test]
+    fn abandon_leaves_a_share_that_is_on() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.abandon_share("shop");
+        assert!(t.sites.effects.calls.is_empty());
+        assert_eq!(share_files(&t), ["shop.share.conf"]);
+    }
+
+    #[test]
+    fn a_bad_link_is_refused() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.effects.calls.clear();
+        assert!(t.sites.finish_share("shop", "https://evil.com").is_err());
+        assert!(share_files(&t).is_empty());
+        assert_eq!(t.sites.effects.calls, ["untunnel shop"]);
+        assert!(t.sites.shares.is_empty());
+    }
+
+    #[test]
+    fn finishing_a_share_that_was_stopped_is_refused() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.stop_share("shop").unwrap();
+        assert!(t.sites.finish_share("shop", LINK).is_err());
+        assert!(share_files(&t).is_empty());
+        assert!(t.sites.shares.is_empty());
+    }
+
+    #[test]
+    fn turning_off_ends_the_share() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", false).unwrap();
+        let c = &t.sites.effects.calls;
+        let untunnel = c.iter().position(|x| x == "untunnel shop").unwrap();
+        let test = c.iter().position(|x| x == "nginx -t").unwrap();
+        assert!(untunnel < test, "{c:?}");
+        assert!(share_files(&t).is_empty());
+        assert!(t.sites.shares.is_empty());
+    }
+
+    #[test]
+    fn removing_ends_the_share() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.remove("shop").unwrap();
+        let c = &t.sites.effects.calls;
+        let untunnel = c.iter().position(|x| x == "untunnel shop").unwrap();
+        let test = c.iter().position(|x| x == "nginx -t").unwrap();
+        assert!(untunnel < test, "{c:?}");
+        assert!(files_in(&t.sites.dirs.nginx_sites()).is_empty());
+        assert!(t.sites.shares.is_empty());
+    }
+
+    #[test]
+    fn start_removes_stale_share_files() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        let dirs = t.sites.dirs.clone();
+        let again = Sites::start(dirs, Fake::default()).unwrap();
+        assert!(!again.share_file("shop").exists());
+        assert!(again.vhost_file("shop").exists());
+        assert!(again.shares.is_empty());
+    }
+
+    #[test]
+    fn vite_is_proxied_only_from_this_sites_hot_file() {
+        let mut t = setup();
+        let shop = t.projects.join("shop");
+        std::fs::create_dir_all(shop.join("public")).unwrap();
+        std::fs::write(shop.join("public/hot"), "https://shop.bas:5174").unwrap();
+        t.sites.add(&shop, None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        let conf = std::fs::read_to_string(t.sites.share_file("shop")).unwrap();
+        assert!(conf.contains("proxy_pass https://127.0.0.1:5174;"));
+        assert!(matches!(
+            t.sites.shares.get("shop"),
+            Some(ShareState::On { vite: true, .. })
+        ));
+        t.sites.stop_share("shop").unwrap();
+
+        std::fs::write(shop.join("public/hot"), "https://blog.bas:5174").unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        let conf = std::fs::read_to_string(t.sites.share_file("shop")).unwrap();
+        assert!(!conf.contains("proxy_pass"));
+        assert!(matches!(
+            t.sites.shares.get("shop"),
+            Some(ShareState::On { vite: false, .. })
+        ));
+    }
+
+    #[test]
+    fn sharing_twice_is_refused() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.effects.calls.clear();
+        assert!(t.sites.begin_share("shop").is_err());
+        assert!(t.sites.effects.calls.is_empty());
+        t.sites.finish_share("shop", LINK).unwrap();
+        assert!(t.sites.begin_share("shop").is_err());
+    }
+
+    #[test]
+    fn stop_share_removes_the_file_reloads_and_ends_the_tunnel() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.begin_share("shop").unwrap();
+        t.sites.finish_share("shop", LINK).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.stop_share("shop").unwrap();
+        assert_eq!(t.sites.effects.calls, ["reload", "untunnel shop"]);
+        assert!(share_files(&t).is_empty());
+        assert!(t.sites.on.contains("shop"), "the site stays on");
+    }
+
+    #[test]
+    fn sharing_an_unknown_site_is_refused() {
+        let mut t = setup();
+        assert!(t.sites.begin_share("gone").is_err());
+        assert!(t.sites.effects.calls.is_empty());
     }
 }

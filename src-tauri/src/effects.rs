@@ -382,6 +382,33 @@ impl Effects for RealEffects {
             let _ = self.sup.stop(n);
         }
     }
+
+    fn start_tunnel(&mut self, name: &str, port: u16) -> Result<(), String> {
+        let spec = locadev_core::share::tunnel_spec(&self.dirs, name, port);
+        if !spec.exe.is_file() {
+            return Err("cloudflared is not installed yet: open Setup to download it".into());
+        }
+        // Its own empty config, so one in ~/.cloudflared is never read.
+        let config = self.dirs.cloudflared_config();
+        if !config.is_file() {
+            locadev_core::setup::write_cloudflared_config(&self.dirs)
+                .map_err(|e| format!("could not write cloudflared's settings: {e}"))?;
+        }
+        // Each share's log holds only this run, so an old link is never read.
+        if let Some(dir) = spec.log.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&spec.log, "");
+        self.sup.start(spec).map_err(|e| format!("{e:#}"))
+    }
+
+    fn stop_tunnel(&mut self, name: &str) {
+        let _ = self.sup.stop(&format!("share:{name}"));
+    }
+
+    fn port_free(&self, port: u16) -> bool {
+        check_ports(&[port]).is_empty()
+    }
 }
 
 #[cfg(all(test, unix))]

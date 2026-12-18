@@ -33,6 +33,8 @@ pub struct Settings {
     pub projects_dir: PathBuf,
     pub control_port: u16,
     pub tray_notice_shown: bool,
+    /// The first Share said "anyone with the link can open the site".
+    pub share_notice_shown: bool,
     /// Sites to turn back on after a self-update restart; then cleared.
     pub resume_after_update: Vec<String>,
 }
@@ -44,6 +46,7 @@ impl Default for Settings {
             projects_dir: default_projects_dir(),
             control_port: 47801,
             tray_notice_shown: false,
+            share_notice_shown: false,
             resume_after_update: Vec::new(),
         }
     }
