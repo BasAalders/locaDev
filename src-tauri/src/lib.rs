@@ -9,6 +9,7 @@ mod install;
 mod newsite;
 mod open;
 mod setup;
+mod share;
 mod shortcuts;
 mod sys;
 mod tray;
@@ -154,6 +155,10 @@ pub fn run() {
             commands::set_site_on,
             commands::open_site,
             commands::open_folder,
+            share::share_site,
+            share::stop_share,
+            share::share_notice_needed,
+            share::share_notice_seen,
             shortcuts::open_terminal,
             shortcuts::open_in_phpstorm,
             commands::update_status,

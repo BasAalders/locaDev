@@ -25,6 +25,7 @@ pub struct SiteView {
     pub on: bool,
     /// The services its `.env` asks for ("MariaDB", "Meilisearch").
     pub services: Vec<String>,
+    pub share: Option<crate::share::ShareView>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +117,7 @@ pub struct SiteDetails {
     pub missing_vendor: bool,
     pub missing_node_modules: bool,
     pub install: Option<InstallView>,
+    pub share: Option<crate::share::ShareView>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -409,6 +411,7 @@ pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
                     .iter()
                     .map(|v| v.label().to_string())
                     .collect(),
+                share: crate::share::view_of(sites, &s.name, false),
             })
             .collect()
     })
@@ -454,6 +457,7 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             missing_vendor: info.missing_vendor,
             missing_node_modules: info.missing_node_modules,
             install: state.installs.lock().unwrap().get(&site.name).cloned(),
+            share: crate::share::view_of(sites, &site.name, true),
         })
     })
     .await

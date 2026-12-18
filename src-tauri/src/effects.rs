@@ -28,7 +28,7 @@ pub const NGINX: &str = "nginx";
 const START_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The last `n` non-empty lines of a log file (none if it cannot be read).
-fn last_lines(path: &Path, n: usize) -> Vec<String> {
+pub(crate) fn last_lines(path: &Path, n: usize) -> Vec<String> {
     let text = std::fs::read(path).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let lines: Vec<String> = text

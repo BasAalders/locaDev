@@ -9,18 +9,27 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 const TRAY_ID: &str = "main";
 
-fn on_names(app: &AppHandle) -> Vec<String> {
+/// The sites that are on, each with whether it is shared.
+fn on_names(app: &AppHandle) -> Vec<(String, bool)> {
     app.try_state::<AppState>()
         .map(|s| {
-            s.sites
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+            let sites = s.sites.lock().unwrap_or_else(|p| p.into_inner());
+            sites
                 .on
                 .iter()
-                .cloned()
+                .map(|n| (n.clone(), sites.shares.contains_key(n)))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// "Turn off shop.bas", or "Turn off shop.bas (shared)".
+fn off_label(name: &str, shared: bool) -> String {
+    if shared {
+        format!("Turn off {name}.bas (shared)")
+    } else {
+        format!("Turn off {name}.bas")
+    }
 }
 
 /// The tray's hover text: how many sites are on.
@@ -40,7 +49,7 @@ fn icon(app: &AppHandle, on: usize) -> Option<Image<'static>> {
     Image::from_bytes(include_bytes!("../icons/tray-on.png")).ok()
 }
 
-fn menu(app: &AppHandle, on: &[String]) -> tauri::Result<Menu<Wry>> {
+fn menu(app: &AppHandle, on: &[(String, bool)]) -> tauri::Result<Menu<Wry>> {
     let m = Menu::new(app)?;
     m.append(&MenuItem::with_id(
         app,
@@ -59,8 +68,8 @@ fn menu(app: &AppHandle, on: &[String]) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    for name in on {
-        let label = format!("Turn off {name}.bas");
+    for (name, shared) in on {
+        let label = off_label(name, *shared);
         m.append(&MenuItem::with_id(
             app,
             format!("off:{name}"),
@@ -182,5 +191,11 @@ mod tests {
         assert_eq!(tooltip(0), "locaDev · no sites on");
         assert_eq!(tooltip(1), "locaDev · 1 site on");
         assert_eq!(tooltip(3), "locaDev · 3 sites on");
+    }
+
+    #[test]
+    fn a_shared_site_says_so_in_the_tray() {
+        assert_eq!(off_label("shop", false), "Turn off shop.bas");
+        assert_eq!(off_label("shop", true), "Turn off shop.bas (shared)");
     }
 }
