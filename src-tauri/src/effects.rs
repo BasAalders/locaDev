@@ -165,6 +165,7 @@ impl RealEffects {
             args: self.nginx_args(&[]),
             cwd: self.dirs.nginx_prefix(),
             env: vec![],
+            env_drop_prefixes: vec![],
             log: self.dirs.logs().join("nginx.log"),
             graceful: Some(ProcSpecStop {
                 exe: self.nginx_exe(),
@@ -289,6 +290,7 @@ impl Effects for RealEffects {
                 ],
                 cwd: dir.clone(),
                 env: vec![("PHP_FCGI_MAX_REQUESTS".into(), "0".into())],
+                env_drop_prefixes: vec![],
                 log: self.dirs.logs().join(format!("php-{version}-{i}.log")),
                 graceful: None,
             };
@@ -458,6 +460,7 @@ mod tests {
             args: vec!["-c".into(), "exec sleep 30".into()],
             cwd: fx.dirs.root.clone(),
             env: vec![],
+            env_drop_prefixes: vec![],
             log: fx
                 .dirs
                 .logs()

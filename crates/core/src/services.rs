@@ -159,6 +159,7 @@ pub fn spec(dirs: &DataDirs, s: Service) -> ProcSpec {
         args,
         cwd: tool,
         env: vec![],
+        env_drop_prefixes: vec![],
         log: dirs.logs().join(format!("{}.log", proc_name(s))),
         graceful,
     }

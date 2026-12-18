@@ -108,6 +108,7 @@ pub fn dev_spec(
         args,
         cwd: site.path.clone(),
         env,
+        env_drop_prefixes: vec![],
         log: dirs.site_logs(&site.name).join(format!("{}.log", p.name)),
         graceful: None,
     }
@@ -127,6 +128,7 @@ pub fn install_spec(dirs: &DataDirs, site: &Site, which: Install, base_path: &Os
         args,
         cwd: site.path.clone(),
         env: run_env(dirs, &site.php, base_path),
+        env_drop_prefixes: vec![],
         log: dirs.site_logs(&site.name).join("install.log"),
         graceful: None,
     }
@@ -158,6 +160,7 @@ pub fn tool_spec(
         args,
         cwd: cwd.to_path_buf(),
         env,
+        env_drop_prefixes: vec![],
         log: log.to_path_buf(),
         graceful: None,
     }

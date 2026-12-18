@@ -18,6 +18,9 @@ pub struct ProcSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// Inherited variables whose name starts with one of these (any case)
+    /// are not passed on, e.g. `TUNNEL_` for cloudflared.
+    pub env_drop_prefixes: Vec<String>,
     pub log: PathBuf,
     /// How to ask the process to stop (e.g. `nginx -s quit`); `None` = kill it.
     pub graceful: Option<ProcSpecStop>,
@@ -204,6 +207,7 @@ mod tests {
             args: vec![],
             cwd: ".".into(),
             env: vec![],
+            env_drop_prefixes: vec![],
             log: format!("{name}.log").into(),
             graceful: graceful.then(|| ProcSpecStop {
                 exe: "nginx.exe".into(),

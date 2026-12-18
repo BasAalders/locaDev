@@ -181,6 +181,7 @@ pub fn tunnel_spec(dirs: &DataDirs, name: &str, port: u16) -> ProcSpec {
         ],
         cwd: tool,
         env: vec![],
+        env_drop_prefixes: vec!["TUNNEL_".into()],
         log: dirs.site_logs(name).join("share.log"),
         graceful: None,
     }
@@ -370,6 +371,8 @@ mod tests {
             ]
         );
         assert_eq!(s.log, d.site_logs("shop").join("share.log"));
+        // The owner's own TUNNEL_HOSTNAME, TUNNEL_LOGLEVEL… never reach it.
+        assert_eq!(s.env_drop_prefixes, vec!["TUNNEL_".to_string()]);
         assert!(s.graceful.is_none());
     }
 

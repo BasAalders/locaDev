@@ -56,9 +56,9 @@ impl Spawner for StdSpawner {
             .with_context(|| format!("cannot open the log {}", s.log.display()))?;
         let err = out.try_clone()?;
         let mut cmd = Command::new(&s.exe);
+        apply_env(&mut cmd, s);
         cmd.args(&s.args)
             .current_dir(&s.cwd)
-            .envs(s.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
@@ -157,9 +157,9 @@ pub fn run_to_end(s: &ProcSpec, cancel: &AtomicBool) -> std::result::Result<(), 
         .try_clone()
         .map_err(|e| RunError::Failed(e.to_string()))?;
     let mut cmd = Command::new(&s.exe);
+    apply_env(&mut cmd, s);
     cmd.args(&s.args)
         .current_dir(&s.cwd)
-        .envs(s.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
@@ -183,6 +183,58 @@ pub fn run_to_end(s: &ProcSpec, cancel: &AtomicBool) -> std::result::Result<(), 
     }
 }
 
+/// The inherited variables (from `vars`) a process must not get.
+pub fn inherited_to_drop(
+    vars: impl Iterator<Item = std::ffi::OsString>,
+    prefixes: &[String],
+) -> Vec<std::ffi::OsString> {
+    if prefixes.is_empty() {
+        return Vec::new();
+    }
+    let upper: Vec<String> = prefixes.iter().map(|p| p.to_uppercase()).collect();
+    vars.filter(|k| {
+        let k = k.to_string_lossy().to_uppercase();
+        upper.iter().any(|p| k.starts_with(p.as_str()))
+    })
+    .collect()
+}
+
+/// `s.env` on top of the inherited environment, minus its dropped prefixes.
+fn apply_env(cmd: &mut Command, s: &ProcSpec) {
+    for k in inherited_to_drop(std::env::vars_os().map(|(k, _)| k), &s.env_drop_prefixes) {
+        cmd.env_remove(k);
+    }
+    cmd.envs(s.env.iter().map(|(k, v)| (k, v)));
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn inherited_variables_with_a_dropped_prefix_are_found_in_any_case() {
+        let vars = [
+            "PATH",
+            "TUNNEL_HOSTNAME",
+            "tunnel_loglevel",
+            "MY_TUNNEL_X",
+            "TUNNEL",
+        ]
+        .map(OsString::from)
+        .into_iter();
+        assert_eq!(
+            inherited_to_drop(vars, &["TUNNEL_".to_string()]),
+            vec![
+                OsString::from("TUNNEL_HOSTNAME"),
+                OsString::from("tunnel_loglevel")
+            ]
+        );
+        let none = ["TUNNEL_HOSTNAME"].map(OsString::from).into_iter();
+        assert!(inherited_to_drop(none, &[]).is_empty());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -197,6 +249,7 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             cwd: log.parent().unwrap().into(),
             env: vec![("LOCADEV_TEST".into(), "hello".into())],
+            env_drop_prefixes: vec![],
             log: log.into(),
             graceful: None,
         }
@@ -269,6 +322,18 @@ mod tests {
         assert!(!s.alive(pid));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("out hello") && text.contains("err"), "{text}");
+    }
+
+    #[test]
+    fn a_dropped_prefix_is_not_inherited_but_own_env_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("logs/d.log");
+        let cancel = AtomicBool::new(false);
+        let mut spec = sh("d", "echo home=[$HOME] test=[$LOCADEV_TEST]", &log);
+        spec.env_drop_prefixes = vec!["home".into()];
+        run_to_end(&spec, &cancel).unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("home=[] test=[hello]"), "{text}");
     }
 
     #[test]
