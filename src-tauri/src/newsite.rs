@@ -5,6 +5,7 @@
 use crate::AppState;
 use crate::commands::OutputChunk;
 use locadev_core::devscript::tool_spec;
+use locadev_core::gate::Work;
 use locadev_core::logtail::read_from;
 use locadev_core::newsite::{
     self, Cmd, NewSiteEffects, NewSiteOptions, Step, StepState, Target, steps,
@@ -112,6 +113,30 @@ pub fn installed_php(dirs: &DataDirs) -> Vec<String> {
     let key = |v: &String| -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
     out.sort_by_key(|v| std::cmp::Reverse(key(v)));
     out
+}
+
+/// Ends the job with the run's result, or with an internal error when its
+/// thread panicked (no step is left showing "running").
+pub fn finish(job: &mut Job, r: std::thread::Result<Result<(), (Step, RunError)>>) {
+    job.running = false;
+    let r = r.unwrap_or_else(|p| {
+        let step = job
+            .steps
+            .iter()
+            .find(|s| s.state == StepState::Running)
+            .map_or(Step::Create, |s| s.id);
+        Err((step, RunError::Failed(newsite::internal_error(p.as_ref()))))
+    });
+    for s in job.steps.iter_mut() {
+        if s.state == StepState::Running {
+            s.state = StepState::Failed;
+        }
+    }
+    job.added = r.is_ok();
+    job.error = r.err().map(|(_, e)| match e {
+        RunError::Failed(m) => m,
+        RunError::Cancelled => "Cancelled.".into(),
+    });
 }
 
 /// Checks that the job may delete its folder and marks the delete as
@@ -224,6 +249,8 @@ struct RealNewSite {
     cancel: Arc<AtomicBool>,
     base_path: OsString,
     folder: PathBuf,
+    /// MariaDB is held for the job (let go on a panic too).
+    held: bool,
 }
 
 impl RealNewSite {
@@ -257,7 +284,7 @@ impl NewSiteEffects for RealNewSite {
             .state::<AppState>()
             .new_site
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_mut()
             && let Some(v) = job.steps.iter_mut().find(|v| v.id == step)
         {
@@ -308,11 +335,14 @@ impl NewSiteEffects for RealNewSite {
     }
 
     fn hold_mariadb(&mut self) -> Result<(), String> {
-        self.with_sites(|s| s.hold(Service::MariaDb))
+        let r = self.with_sites(|s| s.hold(Service::MariaDb));
+        self.held = r.is_ok();
+        r
     }
 
     fn release_mariadb(&mut self) {
         self.with_sites(|s| s.release(Service::MariaDb));
+        self.held = false;
     }
 
     fn ensure_database(&mut self, db: &DbNeed) -> Result<(), String> {
@@ -340,20 +370,6 @@ impl NewSiteEffects for RealNewSite {
             (_, None) => Ok(()),
         }
     }
-}
-
-fn job_running(app: &AppHandle) -> bool {
-    app.state::<AppState>()
-        .new_site
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|j| j.running)
-}
-
-/// Whether a new site is being made (the update waits for it).
-pub fn busy(app: &AppHandle) -> bool {
-    job_running(app)
 }
 
 #[derive(Serialize)]
@@ -398,7 +414,7 @@ fn check_name(app: &AppHandle, name: &str) -> Result<Target, String> {
         .state::<AppState>()
         .new_site
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .is_some_and(|j| j.running && j.target.name == t.name);
     if making {
@@ -432,9 +448,6 @@ pub async fn create_new_site(app: AppHandle, options: NewSiteOptions) -> Result<
 }
 
 fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
-    if crate::update::busy(app) {
-        return Err("locaDev is updating. Try again when it has restarted.".into());
-    }
     let (dirs, cfg) = dirs_and_cfg(app);
     if let Some(why) = needs_setup(&dirs, &cfg) {
         return Err(why);
@@ -444,10 +457,12 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     }
     let target = check_name(app, &options.name)?;
     let state = app.state::<AppState>();
-    let mut slot = state.new_site.lock().unwrap();
-    if slot.as_ref().is_some_and(|j| j.running) {
-        return Err("A new site is already being made.".into());
-    }
+    // Held by the job's thread until it ends, also if it panics.
+    let pass = state.gate.begin(Work::NewSite).map_err(|w| match w {
+        Work::Update => "locaDev is updating. Try again when it has restarted.".to_string(),
+        Work::NewSite => "A new site is already being made.".to_string(),
+    })?;
+    let mut slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
     let logs = dirs.new_site_logs();
     let _ = std::fs::remove_dir_all(&logs);
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot make {}: {e}", logs.display()))?;
@@ -459,6 +474,7 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
         cancel: job.cancel.clone(),
         base_path: std::env::var_os("PATH").unwrap_or_default(),
         folder: target.folder.clone(),
+        held: false,
     };
     *slot = Some(job);
     drop(slot);
@@ -466,14 +482,21 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     let projects_dir = cfg.settings.projects_dir.clone();
     let app = app.clone();
     std::thread::spawn(move || {
-        let r = newsite::run(&options, &target, &projects_dir, &mut fx);
-        if let Some(job) = app.state::<AppState>().new_site.lock().unwrap().as_mut() {
-            job.running = false;
-            job.added = r.is_ok();
-            job.error = r.err().map(|(_, e)| match e {
-                RunError::Failed(m) => m,
-                RunError::Cancelled => "Cancelled.".into(),
-            });
+        let _pass = pass;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            newsite::run(&options, &target, &projects_dir, &mut fx)
+        }));
+        if r.is_err() && fx.held {
+            fx.release_mariadb();
+        }
+        if let Some(job) = app
+            .state::<AppState>()
+            .new_site
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            finish(job, r);
         }
         changed(&app);
     });
@@ -485,7 +508,7 @@ pub fn new_site_status(app: AppHandle) -> Option<NewSiteView> {
     app.state::<AppState>()
         .new_site
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .map(Job::view)
 }
@@ -506,7 +529,13 @@ pub async fn new_site_output(
 
 #[tauri::command]
 pub fn cancel_new_site(app: AppHandle) {
-    if let Some(job) = app.state::<AppState>().new_site.lock().unwrap().as_ref() {
+    if let Some(job) = app
+        .state::<AppState>()
+        .new_site
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
         job.cancel.store(true, Ordering::SeqCst);
     }
 }
@@ -580,7 +609,7 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn new_site_dismiss(app: AppHandle) {
     let state = app.state::<AppState>();
-    let mut slot = state.new_site.lock().unwrap();
+    let mut slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
     if slot.as_ref().is_some_and(|j| !j.running && !j.deleting) {
         *slot = None;
     }
@@ -716,6 +745,37 @@ mod tests {
         );
         // Declined UAC prompt: nothing saved.
         assert!(!add_outcome(reload, false).0);
+    }
+
+    #[test]
+    fn a_job_thread_that_panicked_still_ends_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = job_in(dir.path());
+        job.steps[1].state = StepState::Running;
+        let panicked = std::thread::spawn(|| -> Result<(), (Step, RunError)> {
+            panic!("broke outside a step")
+        })
+        .join();
+        finish(&mut job, panicked);
+        assert!(!job.running);
+        assert!(!job.added);
+        let e = job.error.clone().unwrap();
+        assert!(
+            e.contains("internal error") && e.contains("broke outside a step"),
+            "{e}"
+        );
+        assert_eq!(
+            job.steps[1].state,
+            StepState::Failed,
+            "no step stays running"
+        );
+
+        let mut ok = job_in(dir.path());
+        finish(&mut ok, Ok(Ok(())));
+        assert!(!ok.running && ok.added && ok.error.is_none());
+        let mut cancelled = job_in(dir.path());
+        finish(&mut cancelled, Ok(Err((Step::Create, RunError::Cancelled))));
+        assert_eq!(cancelled.error.as_deref(), Some("Cancelled."));
     }
 
     #[test]

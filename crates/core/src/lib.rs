@@ -6,6 +6,7 @@ pub mod control;
 pub mod devscript;
 pub mod env;
 pub mod envfile;
+pub mod gate;
 pub mod hosts;
 pub mod hosts_file;
 pub mod logtail;

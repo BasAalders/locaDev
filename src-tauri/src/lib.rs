@@ -44,6 +44,8 @@ pub struct AppState {
     pub installs: install::Installs,
     /// The New Laravel site job, while it runs and until the window dismisses it.
     pub new_site: newsite::JobSlot,
+    /// New site and Update: one at a time.
+    pub gate: std::sync::Arc<locadev_core::gate::Gate>,
 }
 
 fn job_warning(e: &str) -> String {
@@ -94,6 +96,7 @@ pub fn run() {
                 warnings: Mutex::new(job_problem.into_iter().collect()),
                 installs: Default::default(),
                 new_site: Default::default(),
+                gate: Default::default(),
             });
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {

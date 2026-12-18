@@ -3,6 +3,7 @@
 //! and restart. The commands themselves come from core (`update`).
 
 use crate::{AppState, setup};
+use locadev_core::gate::Work;
 use locadev_core::update::{
     Cmd, CmdRunner, Found, Missing, SwapStep, build_cmds, build_then_swap, count_cmd, fetch_cmds,
     known_commit_cmd, missing_build_tools, new_commits_cmd, notes_from_subjects, short_commit_cmd,
@@ -375,19 +376,19 @@ fn start_new(exe: &Path) -> Result<(), String> {
 }
 
 /// Builds and installs. Blocking: call off the main thread.
-/// Whether an update is being built or installed.
-pub fn busy(app: &AppHandle) -> bool {
-    app.state::<UpdateState>().busy.load(Ordering::SeqCst)
-}
-
 pub fn install(app: &AppHandle) -> Result<(), String> {
-    if crate::newsite::busy(app) {
-        return Err("A new site is being made. Wait until it is done, then update.".into());
-    }
+    let _pass = app
+        .state::<crate::AppState>()
+        .gate
+        .begin(Work::Update)
+        .map_err(|w| match w {
+            Work::NewSite => {
+                "A new site is being made. Wait until it is done, then update.".to_string()
+            }
+            Work::Update => "an update is already running".to_string(),
+        })?;
     let st = app.state::<UpdateState>();
-    if st.busy.swap(true, Ordering::SeqCst) {
-        return Err("an update is already running".into());
-    }
+    st.busy.store(true, Ordering::SeqCst);
     // Waits for a check that is fetching right now; later checks skip while busy.
     let r = {
         let _no_check = st.checking.lock().unwrap_or_else(|p| p.into_inner());

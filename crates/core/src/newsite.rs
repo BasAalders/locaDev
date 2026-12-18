@@ -496,7 +496,12 @@ pub fn run(
             Err(RunError::Cancelled)
         } else {
             fx.step(step, StepState::Running);
-            do_step(o, t, projects_dir, fx, step, &mut held)
+            // A bug in a step fails that step like any failure: MariaDB is let
+            // go and the folder keeps its Delete / Add choices.
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                do_step(o, t, projects_dir, fx, step, &mut held)
+            }));
+            caught.unwrap_or_else(|p| Err(fail(fx, step, internal_error(p.as_ref()))))
         };
         match r {
             Ok(()) => fx.step(step, StepState::Done),
@@ -515,6 +520,16 @@ pub fn run(
         fx.release_mariadb();
     }
     result
+}
+
+/// What a caught panic says, for the job's error.
+pub fn internal_error(p: &(dyn std::any::Any + Send)) -> String {
+    let what = p
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    format!("locaDev stopped at an internal error: {what}")
 }
 
 /// A failure that is not a command's: said in the step's log too.
@@ -654,6 +669,8 @@ mod tests {
         /// the command still ends well (it was nearly done).
         cancel_after: Option<&'static str>,
         cancel_pressed: bool,
+        /// A command whose words are exactly this panics (a bug in locaDev).
+        panic_on: Option<&'static str>,
         /// Written into the folder when create-project runs.
         composer_json: String,
     }
@@ -667,6 +684,9 @@ mod tests {
             self.calls.push(format!("run {} {words}", step.id()));
             if self.cancel_on.is_some_and(|w| words.contains(w)) {
                 return Err(RunError::Cancelled);
+            }
+            if self.panic_on.is_some_and(|w| words == w) {
+                panic!("index out of bounds");
             }
             if self.cancel_after.is_some_and(|w| words.contains(w)) {
                 self.cancel_pressed = true;
@@ -845,6 +865,37 @@ mod tests {
             needs_setup(&[Part::MariaDb, Part::Node, Part::Composer]).unwrap(),
             "Composer, Node and MariaDB are not installed yet. Run Setup from the Sites page first."
         );
+    }
+
+    #[test]
+    fn a_panic_in_a_step_fails_it_and_lets_mariadb_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = run_target(dir.path());
+        // npm install runs after Database, so MariaDB is held.
+        let mut fx = FakeNewSite {
+            panic_on: Some("install"),
+            ..Default::default()
+        };
+        let r = run(
+            &opts(Kit::None, Tests::Phpunit, false),
+            &t,
+            &dir.path().join("Sites"),
+            &mut fx,
+        );
+        let Err((step, RunError::Failed(msg))) = r else {
+            panic!("{r:?}");
+        };
+        assert_eq!(step, Step::NpmInstall);
+        assert!(
+            msg.contains("internal error") && msg.contains("index out of bounds"),
+            "{msg}"
+        );
+        assert_eq!(
+            fx.states.last(),
+            Some(&(Step::NpmInstall, StepState::Failed))
+        );
+        assert_eq!(count(&fx.calls, "release"), 1);
+        assert!(!fx.calls.iter().any(|c| c.starts_with("add ")));
     }
 
     #[test]
