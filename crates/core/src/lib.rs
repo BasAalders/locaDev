@@ -29,3 +29,4 @@ pub mod spawn;
 pub mod supervisor;
 pub mod tools;
 pub mod update;
+pub mod usage;
