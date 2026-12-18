@@ -7,6 +7,19 @@ use std::sync::{Arc, Mutex};
 pub enum Work {
     NewSite,
     Update,
+    /// Installing, updating or removing PHP, or building the PATH tools.
+    Php,
+}
+
+impl Work {
+    /// What the owner is told when this work holds the gate.
+    pub fn busy(self) -> &'static str {
+        match self {
+            Work::NewSite => "A new site is being made.",
+            Work::Update => "locaDev is updating. Try again when it has restarted.",
+            Work::Php => "PHP is being installed or changed.",
+        }
+    }
 }
 
 #[derive(Default)]

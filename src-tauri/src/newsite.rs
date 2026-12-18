@@ -464,6 +464,7 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     let pass = state.gate.begin(Work::NewSite).map_err(|w| match w {
         Work::Update => "locaDev is updating. Try again when it has restarted.".to_string(),
         Work::NewSite => "A new site is already being made.".to_string(),
+        Work::Php => w.busy().to_string(),
     })?;
     let mut slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
     let logs = dirs.new_site_logs();

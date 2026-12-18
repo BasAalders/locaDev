@@ -156,6 +156,32 @@ pub fn php_from_releases_json(json: &str, minor: &str) -> Result<ToolSpec> {
     })
 }
 
+/// The PHP minors (`8.4`) in `releases.json` that have a 64-bit
+/// non-thread-safe build, newest first.
+pub fn php_minors(json: &str) -> Result<Vec<String>> {
+    let all: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| anyhow!("PHP's list of releases could not be read: {e}"))?;
+    let obj = all
+        .as_object()
+        .ok_or_else(|| anyhow!("PHP's list of releases has an unexpected shape"))?;
+    let key = |m: &str| -> Option<(u64, u64)> {
+        let (a, b) = m.split_once('.')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    };
+    let mut minors: Vec<((u64, u64), String)> = obj
+        .iter()
+        .filter(|(_, rel)| {
+            rel.as_object().is_some_and(|r| {
+                r.keys()
+                    .any(|k| k.starts_with("nts-") && k.ends_with("-x64"))
+            })
+        })
+        .filter_map(|(m, _)| Some((key(m)?, m.clone())))
+        .collect();
+    minors.sort_by_key(|m| std::cmp::Reverse(m.0));
+    Ok(minors.into_iter().map(|(_, m)| m).collect())
+}
+
 /// Unpacks a zip into `dest`; refuses any entry that would land outside it.
 pub fn extract_zip(bytes: &[u8], dest: &Path, strip_top_dir: bool) -> Result<()> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
@@ -378,6 +404,19 @@ mod tests {
                 strip_top_dir: false
             }
         );
+    }
+
+    #[test]
+    fn minors_newest_first() {
+        let json = FIXTURE.replacen(
+            "{",
+            r#"{"8.10": {"version": "8.10.0", "nts-vs17-x64": {"zip": {"path": "a.zip"}}},
+                "8.2": {"version": "8.2.1", "ts-vs16-x64": {"zip": {"path": "b.zip"}}},
+                "comment": "x","#,
+            1,
+        );
+        assert_eq!(php_minors(&json).unwrap(), ["8.10", "8.4", "8.3"]);
+        assert!(php_minors("not json").is_err());
     }
 
     #[test]

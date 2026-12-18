@@ -386,6 +386,9 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
                 "A new site is being made. Wait until it is done, then update.".to_string()
             }
             Work::Update => "an update is already running".to_string(),
+            Work::Php => {
+                "PHP is being installed or changed. Wait until it is done, then update.".to_string()
+            }
         })?;
     let st = app.state::<UpdateState>();
     st.busy.store(true, Ordering::SeqCst);

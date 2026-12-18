@@ -120,6 +120,17 @@ pub fn install_tool(
     php_minor: Option<&str>,
     bytes: &[u8],
 ) -> Result<()> {
+    install_tool_keep(dirs, spec, php_minor, bytes, &[])
+}
+
+/// As `install_tool`, but carries each of `keep` over from the old folder.
+pub fn install_tool_keep(
+    dirs: &DataDirs,
+    spec: &ToolSpec,
+    php_minor: Option<&str>,
+    bytes: &[u8],
+    keep: &[&str],
+) -> Result<()> {
     if let Some(expected) = &spec.sha256 {
         verify_sha256(bytes, expected).with_context(|| format!("{} {}", spec.id, spec.version))?;
     }
@@ -142,6 +153,15 @@ pub fn install_tool(
             "{} {} could not be unpacked",
             spec.id, spec.version
         )));
+    }
+    for name in keep {
+        let from = dest.join(name);
+        if from.is_file()
+            && let Err(e) = std::fs::copy(&from, fresh.join(name))
+        {
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(anyhow::anyhow!("could not keep {name}: {e}"));
+        }
     }
     let old = with_suffix(&dest, ".old");
     let _ = std::fs::remove_dir_all(&old);
@@ -450,6 +470,41 @@ mod tests {
             std::fs::read_to_string(d.php("8.4").join("php-cgi.exe")).unwrap(),
             "x"
         );
+    }
+
+    #[test]
+    fn update_keeps_php_ini() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        let s = php_spec();
+        install_tool(&d, &s, Some("8.4"), &zip_of(&[("php-cgi.exe", "old")])).unwrap();
+        std::fs::write(d.php("8.4").join("php.ini"), "mine").unwrap();
+        let newer = zip_of(&[("php-cgi.exe", "new")]);
+        // A bad checksum: both old files stay.
+        let bad = ToolSpec {
+            sha256: Some("00".repeat(32)),
+            ..php_spec()
+        };
+        assert!(install_tool_keep(&d, &bad, Some("8.4"), &newer, &["php.ini"]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php-cgi.exe")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php.ini")).unwrap(),
+            "mine"
+        );
+        // A good one: the new exe, the kept ini.
+        install_tool_keep(&d, &s, Some("8.4"), &newer, &["php.ini", "missing.txt"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php-cgi.exe")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.php("8.4").join("php.ini")).unwrap(),
+            "mine"
+        );
+        assert!(!d.php("8.4").join("missing.txt").exists());
     }
 
     #[test]

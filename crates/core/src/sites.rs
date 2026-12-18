@@ -460,6 +460,69 @@ impl<E: Effects> Sites<E> {
         Ok(left)
     }
 
+    /// The on sites set to PHP `minor`, sorted.
+    pub fn on_sites_using(&self, minor: &str) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .cfg
+            .sites
+            .iter()
+            .filter(|s| s.php == minor && self.on.contains(&s.name))
+            .map(|s| s.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Gives a site another installed PHP version; an on site restarts on it.
+    pub fn set_php(
+        &mut self,
+        name: &str,
+        minor: &str,
+        installed: &[String],
+    ) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name).cloned() else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.php == minor {
+            return Ok(());
+        }
+        not_installed(minor, installed)?;
+        let was_on = self.on.contains(name);
+        if was_on {
+            self.set_on(name, false)?;
+        }
+        self.set_site_php(name, minor);
+        if let Err(e) = self.save() {
+            self.set_site_php(name, &site.php);
+            if was_on {
+                let _ = self.set_on(name, true);
+            }
+            return Err(e.into());
+        }
+        if was_on && let Err(e) = self.set_on(name, true) {
+            return Err(SiteError::Other(format!(
+                "{name} now uses PHP {minor}, but did not start again: {e}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn set_site_php(&mut self, name: &str, minor: &str) {
+        if let Some(s) = self.cfg.sites.iter_mut().find(|s| s.name == name) {
+            s.php = minor.to_string();
+        }
+    }
+
+    pub fn set_default_php(&mut self, minor: &str, installed: &[String]) -> Result<(), SiteError> {
+        not_installed(minor, installed)?;
+        let old = std::mem::replace(&mut self.cfg.settings.default_php, minor.to_string());
+        if let Err(e) = self.save() {
+            self.cfg.settings.default_php = old;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
     /// Turns a site on or off. Never touches the hosts file.
     pub fn set_on(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
         let Some(site) = self.cfg.site(name).cloned() else {
@@ -749,6 +812,16 @@ impl<E: Effects> Sites<E> {
     }
 }
 
+fn not_installed(minor: &str, installed: &[String]) -> Result<(), SiteError> {
+    if installed.iter().any(|v| v == minor) {
+        Ok(())
+    } else {
+        Err(SiteError::Other(format!(
+            "PHP {minor} is not installed; install it on the PHP page first"
+        )))
+    }
+}
+
 fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
     move |e| format!("could not {what}: {e}")
 }
@@ -992,6 +1065,66 @@ mod tests {
         assert_eq!(site.php, "8.3");
         assert_eq!(t.sites.cfg.site("shop").unwrap().php, "8.3");
         assert!(!t.sites.on.contains("shop"));
+    }
+
+    fn installed() -> Vec<String> {
+        vec!["8.3".into(), "8.4".into()]
+    }
+
+    #[test]
+    fn set_php_restarts_an_on_site() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        assert_eq!(t.sites.on_sites_using("8.4"), ["shop"]);
+        t.sites.effects.calls.clear();
+        t.sites.set_php("shop", "8.3", &installed()).unwrap();
+        let calls = &t.sites.effects.calls;
+        let stop = calls.iter().position(|c| c == "stop 8.4");
+        let start = calls.iter().position(|c| c == "start 8.3");
+        assert!(
+            stop.is_some() && start.is_some() && stop < start,
+            "{calls:?}"
+        );
+        assert!(t.sites.on.contains("shop"));
+        assert_eq!(saved(&t).site("shop").unwrap().php, "8.3");
+        assert_eq!(t.sites.on_sites_using("8.3"), ["shop"]);
+        assert!(t.sites.on_sites_using("8.4").is_empty());
+        // Same version: nothing happens.
+        t.sites.effects.calls.clear();
+        t.sites.set_php("shop", "8.3", &installed()).unwrap();
+        assert!(t.sites.effects.calls.is_empty());
+    }
+
+    #[test]
+    fn set_php_on_an_off_site_starts_nothing() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_php("shop", "8.3", &installed()).unwrap();
+        assert!(t.sites.effects.calls.is_empty());
+        assert!(!t.sites.on.contains("shop"));
+        assert_eq!(saved(&t).site("shop").unwrap().php, "8.3");
+    }
+
+    #[test]
+    fn set_php_refuses_uninstalled() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let e = t.sites.set_php("shop", "7.4", &installed()).unwrap_err();
+        assert!(e.to_string().contains("PHP 7.4 is not installed"), "{e}");
+        assert!(t.sites.set_php("gone", "8.3", &installed()).is_err());
+        assert_eq!(saved(&t).site("shop").unwrap().php, "8.4");
+    }
+
+    #[test]
+    fn set_default_php_saves() {
+        let mut t = setup();
+        t.sites.set_default_php("8.3", &installed()).unwrap();
+        assert_eq!(saved(&t).settings.default_php, "8.3");
+        assert!(t.sites.set_default_php("7.4", &installed()).is_err());
+        assert_eq!(saved(&t).settings.default_php, "8.3");
     }
 
     #[test]

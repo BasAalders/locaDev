@@ -20,6 +20,7 @@ pub mod nginx;
 pub mod paths;
 pub mod php;
 pub mod phpini;
+pub mod phpmgr;
 pub mod plan;
 pub mod ports;
 pub mod project;
