@@ -5,7 +5,8 @@ use crate::{AppState, certs};
 use locadev_core::paths::DataDirs;
 use locadev_core::ports::check_ports;
 use locadev_core::setup::{
-    Part, install_tool, missing_parts, write_composer_bat, write_nginx_conf, write_php_ini,
+    Part, install_tool, missing_parts, write_cloudflared_config, write_composer_bat,
+    write_nginx_conf, write_php_ini,
 };
 use locadev_core::tools::{ToolSpec, php_from_releases_json, pinned_tools};
 use serde::Serialize;
@@ -108,6 +109,11 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
                 downloads.push(("Meilisearch".into(), pinned("meilisearch"), None))
             }
             Part::Mailpit => downloads.push(("Mailpit".into(), pinned("mailpit"), None)),
+            Part::Cloudflared => downloads.push((
+                "cloudflared (Share to phone)".into(),
+                pinned("cloudflared"),
+                None,
+            )),
             Part::NginxConfig | Part::Ca => {}
         }
     }
@@ -132,6 +138,10 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
     write_php_ini(dirs, default_php).map_err(|e| format!("could not write php.ini: {e:#}"))?;
     if dirs.tool("composer").join("composer.phar").is_file() {
         write_composer_bat(dirs).map_err(|e| format!("could not write composer.bat: {e}"))?;
+    }
+    if dirs.tool("cloudflared").join("cloudflared.exe").is_file() {
+        write_cloudflared_config(dirs)
+            .map_err(|e| format!("could not write cloudflared's settings: {e}"))?;
     }
     done += 1;
 

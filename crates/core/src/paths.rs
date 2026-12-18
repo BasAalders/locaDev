@@ -63,6 +63,11 @@ impl DataDirs {
     pub fn new_site_logs(&self) -> PathBuf {
         self.logs().join("new-site")
     }
+    /// cloudflared's own config file, an empty `{}`, so a `config.yml` in
+    /// `~/.cloudflared` is never read.
+    pub fn cloudflared_config(&self) -> PathBuf {
+        self.root.join("cloudflared").join("config.yml")
+    }
     pub fn php(&self, version: &str) -> PathBuf {
         self.tools().join("php").join(version)
     }

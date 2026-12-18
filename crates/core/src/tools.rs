@@ -1,5 +1,5 @@
 //! Tools locaDev downloads into its data folder: nginx, mkcert, PHP,
-//! Composer, Node, MariaDB, Meilisearch and Mailpit.
+//! Composer, Node, MariaDB, Meilisearch, Mailpit and cloudflared.
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -106,6 +106,19 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             ),
             kind: ToolKind::Zip {
                 strip_top_dir: false,
+            },
+        },
+        ToolSpec {
+            id: "cloudflared",
+            version: "2026.12.2".into(),
+            url: "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe"
+                .into(),
+            // Hashed here: the release has no checksum file.
+            sha256: Some(
+                "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264".into(),
+            ),
+            kind: ToolKind::Exe {
+                file_name: "cloudflared.exe",
             },
         },
     ]
@@ -277,6 +290,30 @@ mod tests {
         assert_eq!(
             mkcert.sha256.as_deref(),
             Some("d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398")
+        );
+    }
+
+    #[test]
+    fn cloudflared_is_pinned_to_its_hash() {
+        let t = pinned_tools();
+        let c = t
+            .iter()
+            .find(|t| t.id == "cloudflared")
+            .expect("cloudflared");
+        assert_eq!(c.version, "2026.12.2");
+        assert_eq!(
+            c.url,
+            "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe"
+        );
+        assert_eq!(
+            c.sha256.as_deref(),
+            Some("6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264")
+        );
+        assert_eq!(
+            c.kind,
+            ToolKind::Exe {
+                file_name: "cloudflared.exe"
+            }
         );
     }
 

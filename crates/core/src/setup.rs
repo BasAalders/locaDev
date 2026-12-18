@@ -28,6 +28,8 @@ pub enum Part {
     MariaDb,
     Meilisearch,
     Mailpit,
+    /// Share to phone (M3).
+    Cloudflared,
 }
 
 /// A missing web-server part (nginx, mkcert, PHP, nginx's settings, the CA):
@@ -96,6 +98,10 @@ pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
         (
             Part::Mailpit,
             dirs.tool("mailpit").join(exe_name("mailpit")),
+        ),
+        (
+            Part::Cloudflared,
+            dirs.tool("cloudflared").join(exe_name("cloudflared")),
         ),
     ];
     for (part, file) in tools {
@@ -184,6 +190,15 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 /// `tools\composer\composer.bat`, so `composer` works in a terminal whose
 /// PATH has that folder and a `php` (Open terminal here).
+/// cloudflared's own empty config (`{}`): an empty file is logged as an error.
+pub fn write_cloudflared_config(dirs: &DataDirs) -> std::io::Result<()> {
+    let file = dirs.cloudflared_config();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, "{}\n")
+}
+
 pub fn write_composer_bat(dirs: &DataDirs) -> std::io::Result<()> {
     let dir = dirs.tool("composer");
     std::fs::create_dir_all(&dir)?;
@@ -287,7 +302,8 @@ mod tests {
                 Part::Node,
                 Part::MariaDb,
                 Part::Meilisearch,
-                Part::Mailpit
+                Part::Mailpit,
+                Part::Cloudflared
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -295,6 +311,7 @@ mod tests {
         touch(&d.tool("mariadb").join("bin").join(exe_name("mariadbd")));
         touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
+        touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
         touch(&d.tools().join("nginx").join(exe_name("nginx")));
         touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
         touch(&d.php("8.4").join(exe_name("php-cgi")));
@@ -324,7 +341,8 @@ mod tests {
                 Part::Node,
                 Part::MariaDb,
                 Part::Meilisearch,
-                Part::Mailpit
+                Part::Mailpit,
+                Part::Cloudflared
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -332,7 +350,27 @@ mod tests {
         touch(&d.tool("mariadb").join("bin").join(exe_name("mariadbd")));
         touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
+        touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
         assert!(missing_parts(&d, "8.4").is_empty());
+    }
+
+    #[test]
+    fn a_missing_cloudflared_is_a_part_but_not_a_first_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        assert!(missing_parts(&d, "8.4").contains(&Part::Cloudflared));
+        touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
+        assert!(!missing_parts(&d, "8.4").contains(&Part::Cloudflared));
+        assert!(!first_run(&[Part::Cloudflared]));
+        write_cloudflared_config(&d).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.cloudflared_config()).unwrap(),
+            "{}\n"
+        );
+        assert_eq!(
+            d.cloudflared_config(),
+            d.root.join("cloudflared").join("config.yml")
+        );
     }
 
     #[test]

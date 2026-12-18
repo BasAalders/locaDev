@@ -52,10 +52,10 @@
 		<div>
 			{#if status && !status.first_run}
 				<h1>locaDev needs a few more tools</h1>
-				<p>This version runs your sites' services and dev processes. locaDev downloads Composer, Node, MariaDB, Meilisearch and Mailpit into its data folder, about 500 MB (Meilisearch alone is 350 MB). Your sites and settings stay as they are.</p>
+				<p>This version runs your sites' services and dev processes. locaDev downloads Composer, Node, MariaDB, Meilisearch, Mailpit and cloudflared (Share to phone) into its data folder, about 550 MB (Meilisearch alone is 350 MB). Your sites and settings stay as they are.</p>
 			{:else}
 				<h1>Set up locaDev</h1>
-				<p>locaDev downloads its own nginx, PHP, mkcert, Composer, Node, MariaDB, Meilisearch and Mailpit into its data folder, about 550 MB. Windows asks once to trust locaDev's local certificate authority, so your .bas sites get a padlock.</p>
+				<p>locaDev downloads its own nginx, PHP, mkcert, Composer, Node, MariaDB, Meilisearch, Mailpit and cloudflared into its data folder, about 600 MB. Windows asks once to trust locaDev's local certificate authority, so your .bas sites get a padlock.</p>
 			{/if}
 		</div>
 	</div>
