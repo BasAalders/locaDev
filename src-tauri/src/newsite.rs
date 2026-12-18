@@ -335,13 +335,13 @@ impl NewSiteEffects for RealNewSite {
     }
 
     fn hold_mariadb(&mut self) -> Result<(), String> {
-        let r = self.with_sites(|s| s.hold(Service::MariaDb));
+        let r = self.with_sites(|s| s.hold(Service::MariaDb, locadev_core::sites::Holder::NewSite));
         self.held = r.is_ok();
         r
     }
 
     fn release_mariadb(&mut self) {
-        self.with_sites(|s| s.release(Service::MariaDb));
+        self.with_sites(|s| s.release(Service::MariaDb, locadev_core::sites::Holder::NewSite));
         self.held = false;
     }
 

@@ -299,7 +299,7 @@ mod tests {
 }
 
 /// Runs blocking site work off the main thread, then tells the window and the tray.
-async fn with_sites<T: Send + 'static>(
+pub(crate) async fn with_sites<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&mut locadev_core::sites::Sites<crate::effects::RealEffects>) -> T + Send + 'static,
 ) -> T {
@@ -318,7 +318,7 @@ async fn with_sites<T: Send + 'static>(
 
 /// Like `with_sites`, for reads: off the main thread (an add or a UAC prompt
 /// can hold the lock for a while), and no change events.
-async fn read_sites<T: Send + 'static>(
+pub(crate) async fn read_sites<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&AppState, &locadev_core::sites::Sites<crate::effects::RealEffects>) -> T
     + Send

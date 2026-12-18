@@ -99,6 +99,15 @@ impl From<String> for SiteError {
     }
 }
 
+/// Work that is not a site but keeps a service running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Holder {
+    /// A New Laravel site run (its Database step and after).
+    NewSite,
+    /// The Databases page, from Start MariaDB until the owner leaves it.
+    Databases,
+}
+
 pub struct Sites<E: Effects> {
     pub dirs: DataDirs,
     pub cfg: Config,
@@ -107,8 +116,8 @@ pub struct Sites<E: Effects> {
     pub needs: BTreeMap<String, BTreeSet<Service>>,
     /// Per site, the dev processes that could not start at the last turn-on.
     pub dev_errors: BTreeMap<String, Vec<String>>,
-    /// Services kept running for work that is not a site (New Laravel site).
-    pub held: BTreeSet<Service>,
+    /// Services kept running for work that is not a site, and who holds them.
+    pub held: BTreeMap<Service, BTreeSet<Holder>>,
     /// Sites being shared or about to be.
     pub shares: BTreeMap<String, ShareState>,
     /// The last Share attempt's number.
@@ -127,7 +136,7 @@ impl<E: Effects> Sites<E> {
             on: BTreeSet::new(),
             needs: BTreeMap::new(),
             dev_errors: BTreeMap::new(),
-            held: BTreeSet::new(),
+            held: BTreeMap::new(),
             shares: BTreeMap::new(),
             share_attempts: 0,
             effects,
@@ -181,14 +190,14 @@ impl<E: Effects> Sites<E> {
         needs: &BTreeMap<String, BTreeSet<Service>>,
     ) -> plan::Desired {
         let mut d = plan::desired(&self.cfg, on, needs);
-        d.services.extend(self.held.iter().copied());
+        d.services.extend(self.held.keys().copied());
         d
     }
 
-    /// Keeps `s` running (starting it if needed) until `release`, whatever
-    /// sites turn on or off meanwhile.
-    pub fn hold(&mut self, s: Service) -> Result<(), String> {
-        if self.held.contains(&s) {
+    /// Keeps `s` running (starting it if needed) for `who` until it lets go,
+    /// whatever sites turn on or off meanwhile.
+    pub fn hold(&mut self, s: Service, who: Holder) -> Result<(), String> {
+        if self.is_held(s, who) {
             return Ok(());
         }
         if !self.desired(&self.on, &self.needs).services.contains(&s) {
@@ -196,18 +205,30 @@ impl<E: Effects> Sites<E> {
                 .start_service(s)
                 .map_err(|e| format!("{} did not start: {e}", s.label()))?;
         }
-        self.held.insert(s);
+        self.held.entry(s).or_default().insert(who);
         Ok(())
     }
 
-    /// Lets go of a held service: it stops unless a site that is on needs it.
-    pub fn release(&mut self, s: Service) {
-        if !self.held.remove(&s) {
+    /// `who` lets go of `s`: it stops when no holder is left and no site that
+    /// is on needs it.
+    pub fn release(&mut self, s: Service, who: Holder) {
+        let Some(holders) = self.held.get_mut(&s) else {
+            return;
+        };
+        if !holders.remove(&who) {
             return;
         }
+        if !holders.is_empty() {
+            return;
+        }
+        self.held.remove(&s);
         if !self.desired(&self.on, &self.needs).services.contains(&s) {
             let _ = self.effects.stop_service(s);
         }
+    }
+
+    pub fn is_held(&self, s: Service, who: Holder) -> bool {
+        self.held.get(&s).is_some_and(|h| h.contains(&who))
     }
 
     pub fn vhost_file(&self, name: &str) -> PathBuf {
@@ -860,7 +881,7 @@ mod tests {
         );
         t.sites.add(&t.projects.join("a"), None).unwrap();
         t.sites.effects.calls.clear();
-        t.sites.hold(Service::MariaDb).unwrap();
+        t.sites.hold(Service::MariaDb, Holder::NewSite).unwrap();
         assert_eq!(t.sites.effects.calls, ["start mariadb"]);
         t.sites.set_on("a", true).unwrap();
         t.sites.set_on("a", false).unwrap();
@@ -873,7 +894,7 @@ mod tests {
             .count();
         assert_eq!(starts, 1, "{:?}", t.sites.effects.calls);
         assert!(!t.sites.effects.calls.contains(&"stop mariadb".to_string()));
-        t.sites.release(Service::MariaDb);
+        t.sites.release(Service::MariaDb, Holder::NewSite);
         assert_eq!(t.sites.effects.calls.last().unwrap(), "stop mariadb");
     }
 
@@ -887,8 +908,8 @@ mod tests {
         t.sites.add(&t.projects.join("a"), None).unwrap();
         t.sites.set_on("a", true).unwrap();
         t.sites.effects.calls.clear();
-        t.sites.hold(Service::MariaDb).unwrap();
-        t.sites.release(Service::MariaDb);
+        t.sites.hold(Service::MariaDb, Holder::NewSite).unwrap();
+        t.sites.release(Service::MariaDb, Holder::NewSite);
         assert!(
             t.sites.effects.calls.is_empty(),
             "{:?}",
@@ -900,11 +921,64 @@ mod tests {
     fn a_hold_that_cannot_start_is_not_kept() {
         let mut t = setup();
         t.sites.effects.fail_service = Some(Service::MariaDb);
-        assert!(t.sites.hold(Service::MariaDb).is_err());
+        assert!(t.sites.hold(Service::MariaDb, Holder::NewSite).is_err());
         t.sites.effects.fail_service = None;
         t.sites.effects.calls.clear();
-        t.sites.release(Service::MariaDb);
+        t.sites.release(Service::MariaDb, Holder::NewSite);
         assert!(t.sites.effects.calls.is_empty());
+    }
+
+    #[test]
+    fn holders_let_go_independently() {
+        let mut t = setup();
+        t.sites.hold(Service::MariaDb, Holder::NewSite).unwrap();
+        t.sites.hold(Service::MariaDb, Holder::Databases).unwrap();
+        let starts = |t: &T| {
+            t.sites
+                .effects
+                .calls
+                .iter()
+                .filter(|c| *c == "start mariadb")
+                .count()
+        };
+        assert_eq!(starts(&t), 1, "{:?}", t.sites.effects.calls);
+        t.sites.effects.calls.clear();
+        t.sites.release(Service::MariaDb, Holder::NewSite);
+        assert!(
+            t.sites.effects.calls.is_empty(),
+            "{:?}",
+            t.sites.effects.calls
+        );
+        t.sites.release(Service::MariaDb, Holder::Databases);
+        assert_eq!(t.sites.effects.calls, ["stop mariadb"]);
+        // The other order.
+        t.sites.hold(Service::MariaDb, Holder::Databases).unwrap();
+        t.sites.hold(Service::MariaDb, Holder::NewSite).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.release(Service::MariaDb, Holder::Databases);
+        assert!(
+            t.sites.effects.calls.is_empty(),
+            "{:?}",
+            t.sites.effects.calls
+        );
+        t.sites.release(Service::MariaDb, Holder::NewSite);
+        assert_eq!(t.sites.effects.calls, ["stop mariadb"]);
+    }
+
+    #[test]
+    fn releasing_what_you_never_held_does_nothing() {
+        let mut t = setup();
+        t.sites.hold(Service::MariaDb, Holder::NewSite).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.release(Service::MariaDb, Holder::Databases);
+        t.sites.release(Service::Meilisearch, Holder::NewSite);
+        assert!(
+            t.sites.effects.calls.is_empty(),
+            "{:?}",
+            t.sites.effects.calls
+        );
+        assert!(t.sites.is_held(Service::MariaDb, Holder::NewSite));
+        assert!(!t.sites.is_held(Service::MariaDb, Holder::Databases));
     }
 
     #[test]

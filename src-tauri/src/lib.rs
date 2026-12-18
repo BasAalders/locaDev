@@ -3,6 +3,7 @@
 mod certs;
 mod commands;
 mod control_server;
+mod databases;
 mod effects;
 pub mod hosts_helper;
 mod install;
@@ -143,6 +144,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             usage::dashboard,
+            databases::db_status,
+            databases::db_start,
+            databases::db_leave,
+            databases::db_databases,
+            databases::db_tables,
+            databases::db_rows,
+            databases::db_update,
+            databases::db_insert,
+            databases::db_delete,
             commands::get_settings,
             commands::setup_status,
             commands::run_setup,
