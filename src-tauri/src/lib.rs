@@ -153,6 +153,7 @@ pub fn run() {
             commands::look_inside,
             commands::remove_site,
             commands::set_site_on,
+            commands::set_env_switch,
             commands::open_site,
             commands::open_folder,
             share::share_site,

@@ -118,6 +118,8 @@ pub struct SiteDetails {
     pub missing_node_modules: bool,
     pub install: Option<InstallView>,
     pub share: Option<crate::share::ShareView>,
+    /// The `.env` switch (design §6.12).
+    pub env_switch: locadev_core::envswitch::SwitchView,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -458,6 +460,7 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             missing_node_modules: info.missing_node_modules,
             install: state.installs.lock().unwrap().get(&site.name).cloned(),
             share: crate::share::view_of(sites, &site.name, true),
+            env_switch: locadev_core::envswitch::status(&sites.dirs, site),
         })
     })
     .await
@@ -552,6 +555,16 @@ pub async fn remove_site(app: AppHandle, name: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_site_on(app: AppHandle, name: String, on: bool) -> Result<(), String> {
     with_sites(app, move |s| s.set_on(&name, on).map_err(|e| e.to_string())).await
+}
+
+/// Points the site's `.env` at locaDev's services, or puts it back. Returns
+/// the keys left as they are because the owner changed them.
+#[tauri::command]
+pub async fn set_env_switch(app: AppHandle, name: String, on: bool) -> Result<Vec<String>, String> {
+    with_sites(app, move |s| {
+        s.set_env_switch(&name, on).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]

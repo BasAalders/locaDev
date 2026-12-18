@@ -40,6 +40,10 @@ impl DataDirs {
     pub fn path_backups(&self) -> PathBuf {
         self.root.join("path-backups")
     }
+    /// Values the `.env` switch changed, per site (design §6.12).
+    pub fn env_backups(&self) -> PathBuf {
+        self.root.join("env-backups")
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
     pub fn nginx_prefix(&self) -> PathBuf {
         self.root.join("nginx")

@@ -4,6 +4,7 @@
 
 use crate::config::{Config, Site};
 use crate::devscript::DevProc;
+use crate::envswitch;
 use crate::names::{NameError, site_name_from_folder, unique_name};
 use crate::nginx::{self, SiteCtx};
 use crate::paths::DataDirs;
@@ -396,7 +397,36 @@ impl<E: Effects> Sites<E> {
         let _ = std::fs::remove_file(self.vhost_file(name));
         let _ = self.effects.nginx_reload();
         self.delete_files(&site.name);
+        // A forgotten project is not left pointed at locaDev (design §6.12).
+        // If this fails the kept values stay, so nothing is lost.
+        let _ = envswitch::switch_off(&self.dirs, &site);
         Ok(())
+    }
+
+    /// The `.env` switch (design §6.12). Returns the keys Restore left
+    /// because the owner changed them. An on site restarts, so its
+    /// processes and services follow the new values.
+    pub fn set_env_switch(&mut self, name: &str, on: bool) -> Result<Vec<String>, SiteError> {
+        let Some(site) = self.cfg.site(name).cloned() else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        let left = if on {
+            envswitch::switch_on(&self.dirs, &site)?;
+            Vec::new()
+        } else {
+            envswitch::switch_off(&self.dirs, &site)?
+        };
+        if self.on.contains(name) {
+            let restart = self
+                .set_on(name, false)
+                .and_then(|_| self.set_on(name, true));
+            if let Err(e) = restart {
+                return Err(SiteError::Other(format!(
+                    "the .env was changed, but {name} did not start again: {e}"
+                )));
+            }
+        }
+        Ok(left)
     }
 
     /// Turns a site on or off. Never touches the hosts file.
@@ -1468,6 +1498,76 @@ mod tests {
         assert!(untunnel < test, "{c:?}");
         assert!(share_files(&t).is_empty());
         assert!(t.sites.shares.is_empty());
+    }
+
+    const SAIL_ENV: &str = "DB_CONNECTION=mysql\nDB_HOST=mysql\nDB_DATABASE=shop\n";
+
+    #[test]
+    fn env_switch_on_an_off_site_changes_the_env_and_starts_nothing() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        assert!(t.sites.set_env_switch("shop", true).unwrap().is_empty());
+        let env = std::fs::read_to_string(t.projects.join("shop/.env")).unwrap();
+        assert!(env.contains("DB_HOST=127.0.0.1\n"), "{env}");
+        assert!(t.sites.effects.calls.is_empty());
+        assert!(t.sites.on.is_empty());
+        t.sites.set_env_switch("shop", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(t.projects.join("shop/.env")).unwrap(),
+            SAIL_ENV
+        );
+    }
+
+    #[test]
+    fn env_switch_restarts_an_on_site_so_it_uses_mariadb() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        assert!(!t.sites.needs["shop"].contains(&Service::MariaDb));
+        t.sites.effects.calls.clear();
+        t.sites.set_env_switch("shop", true).unwrap();
+        let c = &t.sites.effects.calls;
+        let off = c.iter().position(|x| x == "stop dev shop").unwrap();
+        let db = c.iter().position(|x| x == "start mariadb").unwrap();
+        assert!(off < db, "{c:?}");
+        assert!(c.contains(&"ensure db shop".to_string()));
+        assert!(t.sites.on.contains("shop"));
+        assert!(t.sites.needs["shop"].contains(&Service::MariaDb));
+    }
+
+    #[test]
+    fn env_switch_for_an_unknown_site_is_an_error() {
+        let mut t = setup();
+        assert!(t.sites.set_env_switch("gone", true).is_err());
+    }
+
+    #[test]
+    fn removing_a_site_restores_its_env() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_env_switch("shop", true).unwrap();
+        t.sites.remove("shop").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(t.projects.join("shop/.env")).unwrap(),
+            SAIL_ENV
+        );
+        assert!(files_in(&t.sites.dirs.env_backups()).is_empty());
+    }
+
+    #[test]
+    fn a_declined_remove_keeps_the_switch_on() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_env_switch("shop", true).unwrap();
+        t.sites.effects.hosts = Some(HostsSync::Declined);
+        assert!(t.sites.remove("shop").is_err());
+        let site = t.sites.cfg.site("shop").unwrap().clone();
+        assert!(crate::envswitch::is_on(&t.sites.dirs, &site));
     }
 
     #[test]
