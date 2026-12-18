@@ -158,6 +158,8 @@ export interface NewSiteChoices {
 	php_versions: string[];
 	default_php: string;
 	projects_dir: string;
+	/** The tools a new site needs that Setup has not installed yet. */
+	needs_setup: string | null;
 }
 
 export const newSiteOptions = () => invoke<NewSiteChoices>('new_site_options');

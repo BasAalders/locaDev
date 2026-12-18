@@ -361,6 +361,15 @@ pub struct NewSiteChoices {
     pub php_versions: Vec<String>,
     pub default_php: String,
     pub projects_dir: String,
+    /// The tools a new site needs that Setup has not installed yet.
+    pub needs_setup: Option<String>,
+}
+
+fn needs_setup(dirs: &DataDirs, cfg: &locadev_core::config::Config) -> Option<String> {
+    newsite::needs_setup(&locadev_core::setup::missing_parts(
+        dirs,
+        &cfg.settings.default_php,
+    ))
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -406,6 +415,7 @@ pub async fn new_site_options(app: AppHandle) -> Result<NewSiteChoices, String> 
             php_versions: installed_php(&dirs),
             default_php: cfg.settings.default_php.clone(),
             projects_dir: cfg.settings.projects_dir.display().to_string(),
+            needs_setup: needs_setup(&dirs, &cfg),
         }
     })
     .await
@@ -426,6 +436,9 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
         return Err("locaDev is updating. Try again when it has restarted.".into());
     }
     let (dirs, cfg) = dirs_and_cfg(app);
+    if let Some(why) = needs_setup(&dirs, &cfg) {
+        return Err(why);
+    }
     if !installed_php(&dirs).contains(&options.php) {
         return Err(format!("PHP {} is not installed.", options.php));
     }

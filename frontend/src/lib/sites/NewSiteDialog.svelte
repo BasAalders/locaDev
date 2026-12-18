@@ -129,6 +129,8 @@
 		</div>
 	{:else if choices.php_versions.length === 0}
 		<p>locaDev has no PHP to make a site with yet. Run Setup from the Sites page first.</p>
+	{:else if choices.needs_setup}
+		<p>{choices.needs_setup}</p>
 	{:else}
 		<form id="new-site-form" class="form" onsubmit={create}>
 			<Input

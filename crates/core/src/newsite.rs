@@ -57,6 +57,29 @@ pub struct Target {
     pub database: String,
 }
 
+/// What a new site needs that Setup has not installed yet (`missing` is
+/// `setup::missing_parts`), said in one sentence; `None` when nothing.
+pub fn needs_setup(missing: &[crate::setup::Part]) -> Option<String> {
+    use crate::setup::Part;
+    let names: Vec<&str> = [
+        (Part::Composer, "Composer"),
+        (Part::Node, "Node"),
+        (Part::MariaDb, "MariaDB"),
+    ]
+    .into_iter()
+    .filter(|(p, _)| missing.contains(p))
+    .map(|(_, n)| n)
+    .collect();
+    let list = match names.as_slice() {
+        [] => return None,
+        [one] => format!("{one} is"),
+        [rest @ .., last] => format!("{} and {last} are", rest.join(", ")),
+    };
+    Some(format!(
+        "{list} not installed yet. Run Setup from the Sites page first."
+    ))
+}
+
 /// The name as `.bas` name and folder in the projects folder; refused when
 /// the folder is there already (nothing is written either way).
 pub fn check(cfg: &Config, wanted: &str) -> Result<Target, String> {
@@ -799,6 +822,29 @@ mod tests {
         assert_eq!(fx.calls.iter().filter(|c| c.starts_with("run ")).count(), 1);
         assert_eq!(count(&fx.calls, "hold"), 0);
         assert_eq!(count(&fx.calls, "release"), 0);
+    }
+
+    #[test]
+    fn a_new_site_needs_composer_node_and_mariadb_installed() {
+        use crate::setup::Part;
+        assert_eq!(needs_setup(&[]), None);
+        // Tools a new site doesn't use don't matter.
+        assert_eq!(
+            needs_setup(&[Part::Meilisearch, Part::Mailpit, Part::Ca]),
+            None
+        );
+        assert_eq!(
+            needs_setup(&[Part::Node]).unwrap(),
+            "Node is not installed yet. Run Setup from the Sites page first."
+        );
+        assert_eq!(
+            needs_setup(&[Part::Composer, Part::Mailpit, Part::MariaDb]).unwrap(),
+            "Composer and MariaDB are not installed yet. Run Setup from the Sites page first."
+        );
+        assert_eq!(
+            needs_setup(&[Part::MariaDb, Part::Node, Part::Composer]).unwrap(),
+            "Composer, Node and MariaDB are not installed yet. Run Setup from the Sites page first."
+        );
     }
 
     #[test]
