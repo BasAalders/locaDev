@@ -125,6 +125,12 @@ fn version_row<E: locadev_core::sites::Effects>(
     }
 }
 
+/// The installed PHP versions, newest first: the site page's picker.
+#[tauri::command]
+pub async fn php_versions(app: AppHandle) -> Vec<String> {
+    read_sites(app, |_, sites| installed_php(&sites.dirs)).await
+}
+
 #[tauri::command]
 pub async fn php_overview(app: AppHandle) -> Result<PhpOverview, String> {
     let (dirs, rows) = read_sites(app.clone(), |_, sites| {

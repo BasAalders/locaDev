@@ -85,7 +85,7 @@
 					<dt>Version</dt>
 					<dd>{info.version} <span class="faint">({info.commit})</span></dd>
 					<dt>Default PHP</dt>
-					<dd>{info.default_php} <span class="faint">(more versions come later)</span></dd>
+					<dd>{info.default_php} <a class="small" href="/php">Change on the PHP page</a></dd>
 					<dt>Data folder</dt>
 					<dd><code>{info.data_dir}</code></dd>
 				</dl>

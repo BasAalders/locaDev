@@ -20,6 +20,8 @@
 	import { toast } from 'family-ui/stores/toast';
 	import {
 		installDeps,
+		phpVersions,
+		setSitePhp,
 		openFolder,
 		openInPhpStorm,
 		openTerminal,
@@ -44,6 +46,22 @@
 	let d = $state<SiteDetails | null>(null);
 	let error = $state<string | null>(null);
 	let switching = $state(false);
+	let phpList = $state<string[]>([]);
+	let phpChanging = $state(false);
+	let phpError = $state<string | null>(null);
+
+	async function changePhp(minor: string) {
+		if (!d || minor === d.php) return;
+		phpChanging = true;
+		phpError = null;
+		try {
+			await setSitePhp(d.name, minor);
+		} catch (e) {
+			phpError = errorMessage(e);
+		}
+		phpChanging = false;
+		await load();
+	}
 	let installing = $state<InstallWhich | null>(null);
 
 	let tab = $state('All');
@@ -150,6 +168,7 @@
 		const clean = withoutShareParam(page.url);
 		if (clean) replaceState(clean, {});
 		void load().then(() => readOutput());
+		void phpVersions().then((v) => (phpList = v)).catch(() => {});
 		// Polling only while this page is open (and only while the site is on
 		// or an install runs): nothing costs anything when it is closed.
 		const detailsTimer = setInterval(() => {
@@ -251,6 +270,21 @@
 		<div class="card">
 			<div class="card-body">
 				<dl class="fi-kv">
+					<dt><label for="site-php">PHP</label></dt>
+					<dd class="php-pick">
+						<select
+							id="site-php"
+							class="input"
+							value={d.php}
+							disabled={phpChanging || phpList.length === 0}
+							onchange={(e) => changePhp(e.currentTarget.value)}
+						>
+							{#if !phpList.includes(d.php)}<option value={d.php}>{d.php} (not installed)</option>{/if}
+							{#each phpList as v (v)}<option value={v}>{v}</option>{/each}
+						</select>
+						{#if phpChanging}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
+						<a class="small" href="/php">Manage versions</a>
+					</dd>
 					<dt>Services</dt>
 					<dd class="chips">
 						{#if !d.env_found}
@@ -290,6 +324,10 @@
 				{/each}
 			</div>
 		</div>
+
+		{#if phpError}
+			<Alert tone="danger" title="PHP was not changed">{phpError}</Alert>
+		{/if}
 
 		<EnvSwitchCard site={d} onchange={() => void load()} />
 
@@ -387,5 +425,18 @@
 	.off {
 		padding: 24px 0;
 		text-align: center;
+	}
+	.php-pick {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.php-pick select {
+		width: auto;
+		min-width: 110px;
+		height: 28px;
+		padding-top: 0;
+		padding-bottom: 0;
+		font-size: var(--text-sm);
 	}
 </style>

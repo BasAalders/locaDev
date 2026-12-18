@@ -327,3 +327,85 @@ export const dbUpdate = (db: string, table: string, key: RowKey, column: string,
 export const dbInsert = (db: string, table: string, values: [string, string | null][]) =>
 	invoke<void>('db_insert', { db, table, values });
 export const dbDelete = (db: string, table: string, key: RowKey) => invoke<void>('db_delete', { db, table, key });
+
+// PHP page (src-tauri/src/php.rs, pathcmd.rs).
+export interface PhpVersion {
+	minor: string;
+	/** `8.4.15`, from php.exe; null when it could not be read. */
+	version: string | null;
+	default: boolean;
+	sites: string[];
+	on_sites: string[];
+	/** A newer patch release PHP's list offers. */
+	update: string | null;
+}
+
+export interface PhpOverview {
+	installed: PhpVersion[];
+	available: string[];
+	list_error: string | null;
+}
+
+export interface IniSettings {
+	memory_limit: string;
+	upload_size: string;
+	max_execution_time: string;
+}
+
+export interface PhpExtension {
+	name: string;
+	on: boolean;
+}
+
+export interface IniView {
+	path: string;
+	settings: IniSettings;
+	extensions: PhpExtension[];
+	running: boolean;
+}
+
+export type PathTool = 'Php' | 'Composer' | 'Node';
+
+export interface Found {
+	entry: string;
+	dir: string;
+	tools: PathTool[];
+	system: boolean;
+	others: number;
+}
+
+export interface FoundView {
+	found: Found;
+	version: string | null;
+}
+
+export interface PathStatus {
+	on: boolean;
+	system_changed: boolean;
+	shims_ready: boolean;
+	can_build_shims: boolean;
+	found: FoundView[];
+	shadowed: string[];
+	system_conflicts: Found[];
+	lost_on_restore: string[];
+	error: string | null;
+}
+
+export const phpOverview = () => invoke<PhpOverview>('php_overview');
+export const phpInstall = (minor: string) => invoke<void>('php_install', { minor });
+export const phpUpdate = (minor: string) => invoke<void>('php_update', { minor });
+export const phpRemove = (minor: string) => invoke<void>('php_remove', { minor });
+export const phpSetDefault = (minor: string) => invoke<void>('php_set_default', { minor });
+export const setSitePhp = (name: string, minor: string) => invoke<void>('set_site_php', { name, minor });
+export const phpIni = (minor: string) => invoke<IniView>('php_ini', { minor });
+export const phpIniSet = (minor: string, settings: IniSettings) => invoke<void>('php_ini_set', { minor, settings });
+export const phpExtensionSet = (minor: string, name: string, on: boolean) =>
+	invoke<void>('php_extension_set', { minor, name, on });
+export const phpIniEdit = (minor: string) => invoke<void>('php_ini_edit', { minor });
+export const phpRestart = (minor: string) => invoke<void>('php_restart', { minor });
+export const buildShims = () => invoke<void>('build_shims');
+export const pathStatus = () => invoke<PathStatus>('path_status');
+export const pathSwitchOn = () => invoke<void>('path_switch_on');
+export const pathFixSystem = () => invoke<void>('path_fix_system');
+export const pathRestore = () => invoke<void>('path_restore');
+export const phpVersions = () => invoke<string[]>('php_versions');

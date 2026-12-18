@@ -1,3 +1,4 @@
+import CodeXml from '@lucide/svelte/icons/code-xml';
 import Database from '@lucide/svelte/icons/database';
 import Gauge from '@lucide/svelte/icons/gauge';
 import Globe from '@lucide/svelte/icons/globe';
@@ -30,7 +31,8 @@ export const NAV_GROUPS: readonly NavGroup[] = [
 		label: 'Tools',
 		items: [
 			{ label: 'Databases', href: '/databases', icon: Database },
-			{ label: 'Mail', href: '/mail', icon: Mail }
+			{ label: 'Mail', href: '/mail', icon: Mail },
+			{ label: 'PHP', href: '/php', icon: CodeXml }
 		]
 	}
 ];

@@ -197,6 +197,7 @@ pub fn run() {
             newsite::new_site_add_anyway,
             newsite::new_site_dismiss,
             php::php_overview,
+            php::php_versions,
             php::php_install,
             php::php_update,
             php::php_remove,
