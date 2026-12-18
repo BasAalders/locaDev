@@ -2,5 +2,6 @@
 //! builds and tests on Linux.
 
 pub mod elevate;
+pub mod env_path;
 pub mod job;
 pub mod message;

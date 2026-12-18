@@ -1,4 +1,5 @@
-//! Runs this exe elevated as the hosts helper: `locadev --hosts-sync --data <root>`.
+//! Runs this exe elevated as the hosts helper (`locadev --hosts-sync --data <root>`)
+//! or the PATH helper (`locadev --path-system-on` / `--path-system-restore`).
 
 use locadev_core::sites::HostsSync;
 use std::path::Path;
@@ -16,6 +17,32 @@ pub fn set_owner_window(hwnd: isize) {
 
 #[cfg(windows)]
 pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
+    let root = data_root.to_string_lossy();
+    if root.contains('"') {
+        return HostsSync::Failed("the data folder path contains a quote".into());
+    }
+    // ShellExecute takes one parameter string; the only value in it is our own
+    // data folder, quoted (Windows paths cannot contain `"`).
+    run_elevated(
+        &format!("--hosts-sync --data \"{root}\""),
+        crate::hosts_helper::explain,
+    )
+}
+
+/// Runs this exe elevated with one of the helper's fixed modes, which take
+/// no arguments (`--path-system-on`, `--path-system-restore`).
+#[cfg(windows)]
+pub fn run_helper(params: &'static str, explain: fn(i32) -> &'static str) -> HostsSync {
+    run_elevated(params, explain)
+}
+
+#[cfg(not(windows))]
+pub fn run_helper(_params: &'static str, _explain: fn(i32) -> &'static str) -> HostsSync {
+    HostsSync::Failed("changing the system PATH is only possible on Windows".into())
+}
+
+#[cfg(windows)]
+fn run_elevated(params: &str, explain: fn(i32) -> &'static str) -> HostsSync {
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
@@ -29,16 +56,10 @@ pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
         Ok(e) => e,
         Err(e) => return HostsSync::Failed(format!("cannot find locaDev's own program: {e}")),
     };
-    let root = data_root.to_string_lossy();
-    if root.contains('"') {
-        return HostsSync::Failed("the data folder path contains a quote".into());
-    }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let file = wide(&exe.to_string_lossy());
     let verb = wide("runas");
-    // ShellExecute takes one parameter string; the only value in it is our own
-    // data folder, quoted (Windows paths cannot contain `"`).
-    let params = wide(&format!("--hosts-sync --data \"{root}\""));
+    let params = wide(params);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -63,7 +84,7 @@ pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
             return HostsSync::Failed(e.message());
         }
         if info.hProcess.is_invalid() {
-            return HostsSync::Failed("Windows did not start the hosts helper".into());
+            return HostsSync::Failed("Windows did not start locaDev's helper".into());
         }
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1u32;
@@ -71,10 +92,7 @@ pub fn run_hosts_sync(data_root: &Path) -> HostsSync {
         let _ = CloseHandle(info.hProcess);
         match got {
             Ok(()) if code == 0 => HostsSync::Done,
-            Ok(()) => HostsSync::Failed(format!(
-                "{} (code {code})",
-                crate::hosts_helper::explain(code as i32)
-            )),
+            Ok(()) => HostsSync::Failed(format!("{} (code {code})", explain(code as i32))),
             Err(e) => HostsSync::Failed(e.message()),
         }
     }

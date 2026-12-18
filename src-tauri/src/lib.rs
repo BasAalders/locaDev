@@ -9,6 +9,8 @@ pub mod hosts_helper;
 mod install;
 mod newsite;
 mod open;
+pub mod path_helper;
+mod pathcmd;
 mod php;
 mod setup;
 mod share;
@@ -206,6 +208,10 @@ pub fn run() {
             php::php_ini_edit,
             php::php_restart,
             php::build_shims,
+            pathcmd::path_status,
+            pathcmd::path_switch_on,
+            pathcmd::path_fix_system,
+            pathcmd::path_restore,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.
