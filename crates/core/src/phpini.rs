@@ -67,9 +67,9 @@ fn commented_key_value(line: &str) -> Option<(String, String)> {
 fn last_value(ini: &str, key: &str) -> String {
     lines(ini)
         .iter()
+        .rev()
         .filter_map(|(l, _)| key_value(l))
-        .filter(|(k, _)| k == key)
-        .last()
+        .find(|(k, _)| k == key)
         .map(|(_, v)| v)
         .unwrap_or_default()
 }
