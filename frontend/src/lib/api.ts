@@ -91,6 +91,20 @@ export interface SettingsView {
 	commit: string;
 	data_dir: string;
 	default_php: string;
+	projects_dir: string;
+	logs_dir: string;
+	start_with_windows: boolean;
+	start_with_windows_error: string | null;
+	installed_php: string[];
+	ports: PortInfo[];
+}
+
+export type PortState = 'ours' | 'free' | 'taken';
+
+export interface PortInfo {
+	port: number;
+	what: string;
+	state: PortState;
 }
 
 export interface PortInUse {
@@ -118,6 +132,10 @@ export interface SetupProgress {
 }
 
 export const getSettings = () => invoke<SettingsView>('get_settings');
+export const setProjectsDir = (path: string) => invoke<void>('set_projects_dir', { path });
+export const setStartWithWindows = (on: boolean) => invoke<void>('set_start_with_windows', { on });
+export const openDataFolder = () => invoke<void>('open_data_folder');
+export const openLogsFolder = () => invoke<void>('open_logs_folder');
 export const setupStatus = () => invoke<SetupStatus>('setup_status');
 export const runSetup = () => invoke<void>('run_setup');
 export const startServices = () => invoke<void>('start_services');
