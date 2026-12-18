@@ -11,6 +11,15 @@ pub fn terminal_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(Strin
     crate::devscript::run_env(dirs, php, base_path)
 }
 
+/// `cmd.exe` by its full path (`SystemRoot`'s System32), so a `cmd.exe` in a
+/// folder on the terminal's PATH can never be the one started.
+pub fn terminal_program(system_root: Option<&OsStr>) -> PathBuf {
+    let root = system_root
+        .filter(|r| !r.is_empty())
+        .unwrap_or(OsStr::new("C:\\Windows"));
+    Path::new(root).join("System32").join("cmd.exe")
+}
+
 /// `phpstorm64.exe`, looked for in JetBrains Toolbox 2's folder, Toolbox 1's
 /// folder, then Program Files; the first place with one wins, and in a place
 /// the highest version.
@@ -126,5 +135,21 @@ mod tests {
             ]
         );
         assert_eq!(get("PHPRC").unwrap(), d.php("8.3").to_string_lossy());
+    }
+
+    #[test]
+    fn the_terminal_is_cmd_from_system32_not_from_path() {
+        assert_eq!(
+            terminal_program(Some(OsStr::new("D:\\Win"))),
+            Path::new("D:\\Win").join("System32").join("cmd.exe")
+        );
+        assert_eq!(
+            terminal_program(None),
+            Path::new("C:\\Windows").join("System32").join("cmd.exe")
+        );
+        assert_eq!(
+            terminal_program(Some(OsStr::new(""))),
+            Path::new("C:\\Windows").join("System32").join("cmd.exe")
+        );
     }
 }

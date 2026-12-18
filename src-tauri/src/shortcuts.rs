@@ -33,11 +33,19 @@ pub async fn open_terminal(app: AppHandle, name: String) -> Result<(), String> {
             locadev_core::setup::write_composer_bat(&dirs)
                 .map_err(|e| format!("could not write composer.bat: {e}"))?;
         }
+        if dirs
+            .php(&php)
+            .join(locadev_core::setup::exe_name("php"))
+            .is_file()
+        {
+            locadev_core::setup::ensure_php_ini(&dirs, &php)
+                .map_err(|e| format!("could not write php.ini for PHP {php}: {e:#}"))?;
+        }
         let base = std::env::var_os("PATH").unwrap_or_default();
         let program = if cfg!(windows) {
-            "cmd.exe"
+            locadev_core::shortcuts::terminal_program(std::env::var_os("SystemRoot").as_deref())
         } else {
-            "x-terminal-emulator"
+            PathBuf::from("x-terminal-emulator")
         };
         let mut cmd = Command::new(program);
         cmd.current_dir(&folder)

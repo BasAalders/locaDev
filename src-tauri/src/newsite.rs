@@ -455,6 +455,9 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     if !installed_php(&dirs).contains(&options.php) {
         return Err(format!("PHP {} is not installed.", options.php));
     }
+    // Composer needs the app's php.ini (openssl, zip) in the chosen version too.
+    locadev_core::setup::ensure_php_ini(&dirs, &options.php)
+        .map_err(|e| format!("could not write php.ini for PHP {}: {e:#}", options.php))?;
     let target = check_name(app, &options.name)?;
     let state = app.state::<AppState>();
     // Held by the job's thread until it ends, also if it panics.

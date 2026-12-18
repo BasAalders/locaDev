@@ -208,6 +208,15 @@ pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
     Ok(())
 }
 
+/// `write_php_ini` for a PHP version that has none yet (only the default
+/// version gets one at setup); an existing `php.ini` is left as it is.
+pub fn ensure_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
+    if dirs.php(minor).join("php.ini").is_file() {
+        return Ok(());
+    }
+    write_php_ini(dirs, minor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +465,26 @@ mod tests {
         let ini = std::fs::read_to_string(d.php("8.4").join("php.ini")).unwrap();
         assert!(ini.contains("extension=curl") && ini.contains("extension=mbstring"));
         assert!(!ini.contains("extension=gd"));
+    }
+
+    #[test]
+    fn a_php_without_its_ini_gets_one_and_an_existing_ini_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        touch(&d.php("8.3").join("ext/php_openssl.dll"));
+        ensure_php_ini(&d, "8.3").unwrap();
+        let ini = d.php("8.3").join("php.ini");
+        assert!(
+            std::fs::read_to_string(&ini)
+                .unwrap()
+                .contains("extension=openssl")
+        );
+
+        std::fs::write(&ini, "; the owner's own\n").unwrap();
+        ensure_php_ini(&d, "8.3").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&ini).unwrap(),
+            "; the owner's own\n"
+        );
     }
 }
