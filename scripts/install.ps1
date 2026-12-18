@@ -101,5 +101,8 @@ if (-not $setup) { Fail 'The build finished but no installer was found in target
 # data folder itself. /D must be the last argument and is not quoted.
 $programDir = Join-Path $env:LOCALAPPDATA 'Programs\locaDev'
 Say "Running $($setup.Name)"
-Start-Process -FilePath $setup.FullName -ArgumentList "/D=$programDir" -Wait
+# Wait for the installer only: -Wait would also wait for locaDev when the
+# installer's Finish page starts it, and locaDev stays in the tray.
+$installer = Start-Process -FilePath $setup.FullName -ArgumentList "/D=$programDir" -PassThru
+$installer.WaitForExit()
 Say 'Done. Start locaDev from the Start menu.'
