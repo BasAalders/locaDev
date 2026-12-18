@@ -2,25 +2,30 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import Code from '@lucide/svelte/icons/code';
+	import Smartphone from '@lucide/svelte/icons/smartphone';
 	import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Badge from 'family-ui/ui/Badge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
 	import type { SiteView } from '$lib/api';
 	import { switchLabel } from './sites';
+	import { canShare, shareLabel } from './share';
 
 	interface Props {
 		site: SiteView;
 		/** A switch or remove is running for this site. */
 		busy: boolean;
+		/** An update is installing: no new shares. */
+		updating: boolean;
 		ontoggle: (on: boolean) => void;
 		onopen: () => void;
+		onshare: () => void;
 		onfolder: () => void;
 		onterminal: () => void;
 		onphpstorm: () => void;
 		onremove: () => void;
 	}
-	let { site, busy, ontoggle, onopen, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
+	let { site, busy, updating, ontoggle, onopen, onshare, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
 </script>
 
 <tr aria-busy={busy}>
@@ -40,6 +45,9 @@
 		<div class="site-name">
 			<a href="/site?name={encodeURIComponent(site.name)}" title="Details, processes and output of {site.name}">{site.name}</a>
 			{#each site.services as s (s)}<Badge tone="neutral">{s}</Badge>{/each}
+			{#if site.share}
+				<Badge tone={site.share.state === 'stopped' ? 'bad' : site.share.state === 'on' ? 'accent' : 'info'} dot>{shareLabel(site.share)}</Badge>
+			{/if}
 		</div>
 		<!-- An off site opens its off page, which has a Turn on button. -->
 		<button type="button" class="link-btn mono" onclick={onopen}>{site.url}</button>
@@ -50,6 +58,16 @@
 		<div class="row-acts">
 			{#if busy}<span class="faint small">Working…</span>{/if}
 			<Button size="sm" variant="secondary" icon={ExternalLink} onclick={onopen} disabled={busy}>Open</Button>
+			<Button
+				size="sm"
+				variant="ghost"
+				icon={Smartphone}
+				iconOnly
+				aria-label={site.share ? `Sharing of ${site.name}` : `Share ${site.name} to a phone`}
+				title={site.share ? 'Sharing: link and QR code' : 'Share to phone'}
+				onclick={onshare}
+				disabled={busy || (!site.share && !canShare(site, updating))}
+			/>
 			<Button size="sm" variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {site.name}" title="Open folder" onclick={onfolder} />
 			<Button size="sm" variant="ghost" icon={SquareTerminal} iconOnly aria-label="Open terminal here for {site.name}" title="Open terminal here" onclick={onterminal} />
 			<Button size="sm" variant="ghost" icon={Code} iconOnly aria-label="Open {site.name} in PhpStorm" title="Open in PhpStorm" onclick={onphpstorm} />

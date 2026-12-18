@@ -9,6 +9,21 @@ export interface SiteView {
 	on: boolean;
 	/** Services its .env asks for: "MariaDB", "Meilisearch". */
 	services: string[];
+	share: ShareView | null;
+}
+
+/** A site's share to phone. */
+export interface ShareView {
+	/** stopped: the tunnel is gone (network lost); `error` has cloudflared's last lines. */
+	state: 'starting' | 'on' | 'stopped';
+	url: string | null;
+	/** Only on the details page. */
+	qr_svg: string | null;
+	/** The site's Vite is proxied, so styles from Vite reach the phone. */
+	vite: boolean;
+	/** Vite runs now but the share started without it. */
+	vite_changed: boolean;
+	error: string | null;
 }
 
 export interface ServiceView {
@@ -46,6 +61,7 @@ export interface SiteDetails {
 	missing_vendor: boolean;
 	missing_node_modules: boolean;
 	install: InstallView | null;
+	share: ShareView | null;
 }
 
 export interface OutputChunk {
@@ -107,6 +123,10 @@ export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });
 export const openTerminal = (name: string) => invoke<void>('open_terminal', { name });
 export const openInPhpStorm = (name: string) => invoke<void>('open_in_phpstorm', { name });
+export const shareSite = (name: string) => invoke<void>('share_site', { name });
+export const stopShare = (name: string) => invoke<void>('stop_share', { name });
+export const shareNoticeNeeded = () => invoke<boolean>('share_notice_needed');
+export const shareNoticeSeen = () => invoke<void>('share_notice_seen');
 export const siteDetails = (name: string) => invoke<SiteDetails>('site_details', { name });
 /** `tab`: a process name, `logs` or `install`. */
 export const siteOutput = (name: string, tab: string, offset: number) =>

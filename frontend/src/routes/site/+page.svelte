@@ -31,8 +31,12 @@
 	} from '$lib/api';
 	import { appendCapped, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
+	import SharePanel from '$lib/sites/SharePanel.svelte';
+	import { update } from '$lib/update';
 
 	const name = $derived(page.url.searchParams.get('name') ?? '');
+	/** Share on the Sites list opens this page with `share=1`. */
+	const autoShare = page.url.searchParams.get('share') === '1';
 
 	let d = $state<SiteDetails | null>(null);
 	let error = $state<string | null>(null);
@@ -280,6 +284,8 @@
 				{/each}
 			</div>
 		</div>
+
+		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
 
 		<div class="card">
 			<div class="card-head output-head">

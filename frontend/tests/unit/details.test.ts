@@ -20,6 +20,7 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		missing_vendor: false,
 		missing_node_modules: false,
 		install: null,
+		share: null,
 		...over
 	};
 }

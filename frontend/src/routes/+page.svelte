@@ -38,6 +38,7 @@
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import InsideDialog from '$lib/sites/InsideDialog.svelte';
+	import { update } from '$lib/update';
 	import { addFolder, addFolders, chooseAdd, errorMessage, setupAction, summary } from '$lib/sites/sites';
 
 	let sites = $state<SiteView[] | null>(null);
@@ -281,8 +282,11 @@
 							<SiteRow
 								{site}
 								busy={!!busy[site.name]}
+								updating={!!$update?.running}
 								ontoggle={(on) => toggle(site, on)}
 								onopen={() => act(() => openSite(site.name), "The site didn't open")}
+								onshare={() =>
+									goto(`/site?name=${encodeURIComponent(site.name)}${site.share ? '' : '&share=1'}`)}
 								onfolder={() => act(() => openFolder(site.name), "The folder didn't open")}
 								onterminal={() => act(() => openTerminal(site.name), "The terminal didn't open")}
 								onphpstorm={() => act(() => openInPhpStorm(site.name), "PhpStorm didn't open")}
