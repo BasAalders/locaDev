@@ -174,7 +174,7 @@ Turning off reverses it. Services stop when no site that is on uses them.
 
 All bound to `127.0.0.1`. Data under the app's data folder.
 
-**Existing projects and the database** *(my call, M2)*: when a site that uses MariaDB turns on, the app makes sure the database named in its `.env` (`DB_DATABASE`) exists, and, if `DB_USERNAME` is not `root`, that this user exists with the `.env` password and rights on that database only. It never drops or changes existing data, and never writes the project's `.env`. So a project copied from elsewhere (e.g. `sail` / `password`) works without editing.
+**Existing projects and the database** *(my call, M2)*: when a site that uses MariaDB turns on, the app makes sure the database named in its `.env` (`DB_DATABASE`) exists, and, if `DB_USERNAME` is not `root`, that this user exists with the `.env` password and rights on that database only. It never drops or changes existing data, and never writes the project's `.env` (only the owner's own switch in §6.12 does). So a project copied from elsewhere (e.g. `sail` / `password`) works without editing.
 
 **Mail** *(my call, M2)*: the Mail item in the nav shows Mailpit's own inbox (`http://127.0.0.1:8025`) inside the app's window; if the window can't embed it, the page offers to open it in the browser.
 
@@ -265,23 +265,40 @@ Like vpsManager's server update: fetch the new commits, build them, swap the pro
 - Data in `%LOCALAPPDATA%\locaDev\`: `bin\` (shims), `tools\` (PHP versions, Node, nginx, …), `data\` (MariaDB, Meilisearch, Mailpit), `certs\`, `logs\`, `config.json` (sites, settings), `path-backups\`, `source\` (the app's own clone for self-update, §6.10).
 - Settings and sites in one JSON file *(my call: no database needed for a single-user desktop app)*.
 
-### 6.12 Use locaDev's services in an existing project's `.env` (owner request, 2026-12-18; not designed yet)
+### 6.12 Use locaDev's services in an existing project's `.env` (owner request, 2026-12-18; designed 2026-12-18, built before M4)
 
-The owner wants a **per-site switch** that points an existing project's `.env` at locaDev's own services, plus a **Restore** that puts the original back. Every other value in the file stays as it was.
+The owner wants a **per-site switch** that points an existing project's `.env` at locaDev's own services, plus a way back. Every other value in the file stays as it was. It is for projects cloned from elsewhere (Sail, another PC): they run here without hand-editing `.env`, and can go back later. A site whose `.env` says `DB_HOST=mysql` today gets "locaDev does not start MariaDB for it"; with the switch on it uses locaDev's MariaDB.
 
-- **Switch on:** locaDev keeps a copy of the current `.env`, then changes only the connection settings for its own services:
-  - database: `DB_HOST=127.0.0.1`, `DB_PORT=3306` (and user/password, see the questions below);
-  - Meilisearch: `MEILISEARCH_HOST=http://127.0.0.1:7700`, with no key locally;
-  - Mailpit: `MAIL_HOST=127.0.0.1`, `MAIL_PORT=1025`;
-  - `APP_URL=https://<name>.bas`.
-- **Restore:** puts the kept copy back exactly as it was.
-- This is a change the owner asks for with a switch, so it doesn't break the anti-goal "changing an existing project's files behind the owner's back" (§2).
-- Questions to settle when it is planned (brainstorm first):
-  1. Where the copy lives. *Proposal:* in the data folder (`data\env-backups\<site>\`), not in the project, so it can't end up in git.
-  2. What happens if the owner edits `.env` while the switch is on. *Proposal:* Restore warns and shows what changed.
-  3. Whether `DB_USERNAME`/`DB_PASSWORD` change too. *Proposal:* no. locaDev already makes that user on its MariaDB (§6.4).
-  4. Whether to handle Redis, `DB_CONNECTION` (`sqlite` → `mysql`) and Sail names such as `DB_HOST=mysql`.
-  5. Which milestone it belongs to.
+This is a change the owner asks for with a switch, so it doesn't break the anti-goal "changing an existing project's files behind the owner's back" (§2).
+
+**Approaches.** A: Restore puts the whole kept file back (simple, but anything added to `.env` while the switch was on is lost). **B (owner's pick):** Restore puts back only the values locaDev changed; other edits survive.
+
+**What the owner sees.** On the site's details page, a card **"Use locaDev's services"** with a switch. Off: it lists what it would change (`DB_HOST  mysql → 127.0.0.1`, …). On: it lists what it changed. With no `.env` the switch is disabled ("This project has no .env"). With nothing to change it says "This .env already uses locaDev's services" and the switch is disabled while off.
+
+**Switch on** changes only these keys, and only when their value differs:
+
+| When | Keys |
+|---|---|
+| always | `APP_URL=https://<name>.bas` |
+| `DB_CONNECTION` is `mysql` or `mariadb` | `DB_HOST=127.0.0.1`, `DB_PORT=3306`; `DB_SOCKET=` if it has a value (a socket wins over the host) |
+| `SCOUT_DRIVER=meilisearch` | `MEILISEARCH_HOST=http://127.0.0.1:7700` (the key stays: Meilisearch without a master key ignores it) |
+| `MAIL_MAILER=smtp` | `MAIL_HOST=127.0.0.1`, `MAIL_PORT=1025`; `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_ENCRYPTION`, `MAIL_SCHEME` become `null` if they have a value (Mailpit has no login or TLS) |
+
+- `DB_USERNAME`/`DB_PASSWORD` stay: locaDev already makes that user on its MariaDB (§6.4). `DB_CONNECTION=sqlite` stays sqlite. Redis, and anything else, is left alone (locaDev runs no Redis).
+- The key's first real line (`KEY=…` or `export KEY=…`, not a comment) is replaced by `KEY=value`; a missing key is added at the end. Line endings are kept.
+- **The kept values live in the data folder**, `env-backups\<site>.json`, never in the project, so they can't end up in git *(my call)*. It holds, per changed key, the original line (or "was missing") and the value written, plus the whole original file and the file as locaDev wrote it. The switch reads as on while that file exists for the site's folder.
+- The kept file is written first; if `.env` can't be written, it is deleted again.
+- If the site is on, it is turned off and on again so its processes and services pick up the change (a share ends) *(my call)*.
+- If Laravel's config is cached (`bootstrap\cache\config.php` exists), the card says so: `.env` changes don't apply until `php artisan config:clear` *(my call: locaDev doesn't run it)*.
+
+**Switch off (Restore):**
+- If `.env` is exactly as locaDev wrote it, the original file is put back byte for byte.
+- Otherwise each changed key goes back on its own: if its line still has the value locaDev wrote, the original line comes back (or the line is removed if locaDev added it). If the owner changed or removed it, it is left as it is and Restore says which keys it left.
+- If `.env` is gone, the original file is written back.
+- Then the kept file is deleted, and the site restarts if it is on.
+- **Removing a site** restores its `.env` first *(my call)*, so a forgotten project isn't left pointed at locaDev.
+
+Not in scope: Redis, switching sqlite to MySQL, `VITE_*`/`SESSION_DOMAIN` keys, running `config:clear`.
 
 ## 7. Security
 
@@ -319,9 +336,9 @@ Each milestone gets its own plan before work starts and ends usable and testable
 
 ## 11. Open questions (owner to answer)
 
-- §6.12 (owner request, 2026-12-18): the `.env` switch and Restore. Its questions get answered at its brainstorm, as is its milestone.
+- None open.
 
-Answered on 2026-12-17: closing keeps the app in the tray (§5.7); the look is one shared package (§6.6).
+Answered on 2026-12-18: the `.env` switch (§6.12) restores only what it changed, and is built before M4. Answered on 2026-12-17: closing keeps the app in the tray (§5.7); the look is one shared package (§6.6).
 
 ## 12. Decisions made by Claude (owner may override)
 
