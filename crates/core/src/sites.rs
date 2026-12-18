@@ -164,7 +164,10 @@ impl<E: Effects> Sites<E> {
     fn save(&self) -> Result<(), String> {
         self.cfg
             .save(&self.dirs.config_file())
-            .map_err(|e| format!("could not save the settings: {e}"))
+            .map_err(|e| format!("could not save the settings: {e}"))?;
+        // The shims follow the sites; a failure here only affects terminals.
+        let _ = crate::shims::write_config(&self.dirs, &self.cfg);
+        Ok(())
     }
 
     fn write_off(&self, site: &Site) -> Result<(), String> {
@@ -1155,6 +1158,8 @@ mod tests {
         let mut t = setup();
         t.sites.set_default_php("8.3", &installed()).unwrap();
         assert_eq!(saved(&t).settings.default_php, "8.3");
+        let shims = std::fs::read_to_string(t.sites.dirs.bin().join("shims.json")).unwrap();
+        assert!(shims.contains("\"default_php\": \"8.3\""), "{shims}");
         assert!(t.sites.set_default_php("7.4", &installed()).is_err());
         assert_eq!(saved(&t).settings.default_php, "8.3");
     }

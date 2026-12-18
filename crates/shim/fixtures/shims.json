@@ -1,0 +1,9 @@
+{
+  "php_root": "C:\\Users\\me\\AppData\\Local\\locaDev\\tools\\php",
+  "node": "C:\\Users\\me\\AppData\\Local\\locaDev\\tools\\node\\node.exe",
+  "default_php": "8.4",
+  "sites": [
+    { "name": "shop", "path": "C:\\Sites\\Shop", "php": "8.3" },
+    { "name": "blog", "path": "D:\\Work\\blog", "php": "8.4" }
+  ]
+}

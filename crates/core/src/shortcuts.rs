@@ -7,8 +7,21 @@ use std::path::{Path, PathBuf};
 
 /// The terminal sees the same tools as the site's dev processes: the site's
 /// PHP, the app's Node and Composer first on PATH, the app's own `php.ini`.
+/// Once the PATH shims are in place, `bin\` comes before all of them, so
+/// `php` follows the folder the owner moves to (design §6.14).
 pub fn terminal_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(String, String)> {
-    crate::devscript::run_env(dirs, php, base_path)
+    let mut env = crate::devscript::run_env(dirs, php, base_path);
+    if crate::shims::ready(dirs)
+        && let Some((_, path)) = env.iter_mut().find(|(k, _)| k == "PATH")
+    {
+        let all: Vec<PathBuf> = std::iter::once(dirs.bin())
+            .chain(std::env::split_paths(path.as_str()))
+            .collect();
+        if let Ok(joined) = std::env::join_paths(all) {
+            *path = joined.to_string_lossy().into_owned();
+        }
+    }
+    env
 }
 
 /// `cmd.exe` by its full path (`SystemRoot`'s System32), so a `cmd.exe` in a
@@ -83,6 +96,28 @@ mod tests {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, "").unwrap();
         f
+    }
+
+    #[test]
+    fn terminal_puts_bin_first_when_shims_ready() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        let base = std::ffi::OsString::from("/usr/bin");
+        let path =
+            |env: Vec<(String, String)>| env.into_iter().find(|(k, _)| k == "PATH").unwrap().1;
+        let first = |p: String| std::env::split_paths(&p).next().unwrap();
+        assert_eq!(first(path(terminal_env(&d, "8.4", &base))), d.tool("node"));
+        for n in ["php.exe", "node.exe", "shims.json"] {
+            std::fs::create_dir_all(d.bin()).unwrap();
+            std::fs::write(d.bin().join(n), "").unwrap();
+        }
+        let env = terminal_env(&d, "8.4", &base);
+        let p = path(env.clone());
+        let all: Vec<_> = std::env::split_paths(&p).collect();
+        assert_eq!(all[0], d.bin());
+        assert_eq!(all[1], d.tool("node"));
+        assert_eq!(all.last().unwrap(), &PathBuf::from("/usr/bin"));
+        assert!(env.iter().any(|(k, _)| k == "PHPRC"));
     }
 
     #[test]

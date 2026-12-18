@@ -93,6 +93,9 @@ Set-Content -Path $versionFile -Value "{`"version`": `"$version`"}" -Encoding AS
 Say "Building locaDev $version ($commit). The first build takes a while."
 Push-Location (Join-Path $Source 'src-tauri')
 try { Run (Join-Path $Source 'frontend\node_modules\.bin\tauri.cmd') @('build', '--config', $versionFile) } finally { Pop-Location }
+# The php and node shims for PATH (design §6.14), into the same target folder.
+Push-Location $Source
+try { Run cargo @('build', '--release', '-p', 'locadev-shim') } finally { Pop-Location }
 
 # 6. Run the installer (per user, no admin).
 $setup = Get-ChildItem (Join-Path $Source 'target\release\bundle\nsis') -Filter "*_${version}_x64-setup.exe" | Select-Object -First 1

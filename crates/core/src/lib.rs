@@ -27,6 +27,7 @@ pub mod project;
 pub mod services;
 pub mod setup;
 pub mod share;
+pub mod shims;
 pub mod shortcuts;
 pub mod sites;
 pub mod spawn;

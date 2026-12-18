@@ -103,7 +103,17 @@ pub fn https_git_env() -> Vec<(String, String)> {
     ]
 }
 
-/// reset to origin/main, `npm ci`, `tauri build --no-bundle --config <file>`.
+/// reset to origin/main, `npm ci`, `tauri build --no-bundle --config <file>`,
+/// then the PATH shim.
+/// `cargo build --release -p locadev-shim` in the source folder (design §6.14).
+pub fn shim_build_cmd(source: &Path) -> Cmd {
+    cmd(
+        "cargo",
+        &["build", "--release", "-p", "locadev-shim"],
+        source,
+    )
+}
+
 pub fn build_cmds(
     source: &Path,
     version: &str,
@@ -132,6 +142,7 @@ pub fn build_cmds(
         cmd("git", &["reset", "--hard", "origin/main"], source),
         npm,
         tauri,
+        shim_build_cmd(source),
     ]
 }
 
@@ -259,7 +270,7 @@ mod tests {
     fn build_cmds_have_separate_args_and_env() {
         let vf = PathBuf::from("/data/locaDev/build-version.json");
         let c = build_cmds(&src(), "0.1.57", "abc1234", &vf, true);
-        assert_eq!(c.len(), 3);
+        assert_eq!(c.len(), 4);
         assert_eq!(
             c[0],
             cmd("git", &["reset", "--hard", "origin/main"], &src())
@@ -397,6 +408,17 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn build_ends_with_shim_build() {
+        let vf = PathBuf::from("v.json");
+        let c = build_cmds(&src(), "0.1.1", "a", &vf, false);
+        let last = c.last().unwrap();
+        assert_eq!(last, &shim_build_cmd(&src()));
+        assert_eq!(last.program, "cargo");
+        assert_eq!(last.args, ["build", "--release", "-p", "locadev-shim"]);
+        assert_eq!(last.cwd, src());
     }
 
     #[test]

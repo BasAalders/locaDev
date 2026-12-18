@@ -9,6 +9,7 @@ use locadev_core::paths::DataDirs;
 use locadev_core::phpini::{self, Extension, IniSettings};
 use locadev_core::phpmgr::{PhpVersion, can_remove, can_update, newer_patch};
 use locadev_core::setup::{ensure_php_ini, exe_name, install_tool_keep};
+use locadev_core::shims;
 use locadev_core::tools::{php_from_releases_json, php_minors};
 use locadev_core::update::Cmd;
 use serde::Serialize;
@@ -450,6 +451,56 @@ pub async fn php_restart(app: AppHandle, minor: String) -> Result<(), String> {
             .map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Builds the `php`/`node` shims from locaDev's source folder and puts them
+/// in `bin\` (needed once after the first update to M5a; later builds make
+/// them as part of the update). The build log goes out as `php-log`.
+#[tauri::command]
+pub async fn build_shims(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use locadev_core::update::CmdRunner;
+        let state = app.state::<AppState>();
+        let dirs = state.sites.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
+        let source = dirs.source();
+        if !source.join("Cargo.toml").is_file() {
+            return Err(
+                "locaDev's source folder is missing, so the PATH tools can't be built here. Run install.ps1 once."
+                    .to_string(),
+            );
+        }
+        let _pass = state.gate.begin(Work::Php).map_err(gate_message)?;
+        let cmd = locadev_core::update::shim_build_cmd(&source);
+        crate::update::Runner
+            .run(&cmd, &mut |l| {
+                let _ = app.emit("php-log", l.to_string());
+            })
+            .map_err(|e| format!("the PATH tools did not build: {e:#}"))?;
+        shims::install(&dirs, &shims::built_shim(&dirs))?;
+        let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        shims::write_config(&dirs, &sites.cfg)
+            .map_err(|e| format!("could not write shims.json: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// At start: the shims follow a newer build, and `shims.json` the config.
+pub fn refresh_shims(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (dirs, cfg) = {
+        let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        (sites.dirs.clone(), sites.cfg.clone())
+    };
+    let built = shims::built_shim(&dirs);
+    if built.is_file()
+        && let Err(e) = shims::install(&dirs, &built)
+    {
+        crate::warn(app, format!("The PATH tools could not be updated: {e}"));
+    }
+    if dirs.bin().is_dir() {
+        let _ = shims::write_config(&dirs, &cfg);
+    }
 }
 
 #[cfg(test)]

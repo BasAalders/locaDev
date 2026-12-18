@@ -87,7 +87,7 @@ fn output(c: &Cmd) -> Result<String, String> {
 }
 
 /// Runs the build steps with their output streamed line by line.
-struct Runner;
+pub(crate) struct Runner;
 
 impl CmdRunner for Runner {
     fn run(&mut self, c: &Cmd, line: &mut dyn FnMut(&str)) -> anyhow::Result<()> {

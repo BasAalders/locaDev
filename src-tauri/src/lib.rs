@@ -117,6 +117,10 @@ pub fn run() {
             {
                 std::thread::spawn(move || update::remove_old_exes(&dir));
             }
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || php::refresh_shims(&handle));
+            }
             tray::create(app.handle())?;
             update::start_checks(app.handle().clone());
             // nginx serves the off pages while the app runs (after the first
@@ -201,6 +205,7 @@ pub fn run() {
             php::php_extension_set,
             php::php_ini_edit,
             php::php_restart,
+            php::build_shims,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.
