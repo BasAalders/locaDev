@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendCapped, mergeAll, stateWord, tabs } from '$lib/sites/details';
+import { appendCapped, latest, mergeAll, stateWord, tabs } from '$lib/sites/details';
 import type { SiteDetails } from '$lib/api';
 
 function details(over: Partial<SiteDetails> = {}): SiteDetails {
@@ -65,5 +65,22 @@ describe('site details', () => {
 		expect(stateWord({ name: 'q', state: 'running', last_lines: [] })).toBe('Running');
 		expect(stateWord({ name: 'q', state: 'crashed', last_lines: [] })).toBe('Crashed');
 		expect(stateWord({ name: 'q', state: 'stopped', last_lines: [] })).toBe('Stopped');
+	});
+});
+
+describe('latest', () => {
+	it('marks work started before a newer start as stale', () => {
+		const l = latest();
+		const first = l.start();
+		expect(l.isCurrent(first)).toBe(true);
+		const second = l.start();
+		expect(l.isCurrent(first)).toBe(false);
+		expect(l.isCurrent(second)).toBe(true);
+	});
+	it('peek gives the current one without starting a new one', () => {
+		const l = latest();
+		const t = l.start();
+		expect(l.peek()).toBe(t);
+		expect(l.isCurrent(l.peek())).toBe(true);
 	});
 });

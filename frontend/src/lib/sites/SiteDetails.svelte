@@ -32,7 +32,7 @@
 		type InstallWhich,
 		type SiteDetails
 	} from '$lib/api';
-	import { appendCapped, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
+	import { appendCapped, latest, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
@@ -78,17 +78,25 @@
 	/** Output is read while there is something to read. */
 	const live = $derived(!!d && (d.on || !!d.install?.running || tab === 'Install'));
 
+	// Split switches sites while requests for the last one may still be out:
+	// a reply for an older site is dropped.
+	const current = latest();
+
 	async function load() {
 		if (!name) {
 			error = 'No site was chosen. Go back to Sites and pick one.';
 			return;
 		}
+		const t = current.peek();
+		const forName = name;
 		try {
-			d = await siteDetails(name);
+			const got = await siteDetails(forName);
+			if (!current.isCurrent(t)) return;
+			d = got;
 			error = null;
 			if (!tabList.includes(tab)) selectTab('All');
 		} catch (e) {
-			error = errorMessage(e);
+			if (current.isCurrent(t)) error = errorMessage(e);
 		}
 	}
 
@@ -105,16 +113,21 @@
 		return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
 	}
 
-	let reading = false;
+	/** The request number of the read in progress, or null. */
+	let reading: number | null = null;
 	async function readOutput() {
-		if (!d || reading) return;
-		reading = true;
+		const t = current.peek();
+		// One read at a time per site; a read for an older site doesn't block this one.
+		if (!d || reading === t) return;
+		reading = t;
 		const want = tab;
+		const forName = name;
 		try {
 			const ids = want === 'All' ? d.procs.map((p) => p.name) : [tabId(want)];
 			const chunks: { name: string; text: string }[] = [];
 			for (const id of ids) {
-				const c = await siteOutput(name, id, offsets[id] ?? 0);
+				const c = await siteOutput(forName, id, offsets[id] ?? 0);
+				if (!current.isCurrent(t)) return; // Another site was chosen.
 				offsets[id] = c.offset;
 				chunks.push({ name: id, text: c.text });
 			}
@@ -129,7 +142,7 @@
 		} catch {
 			// The next round tries again; the details call shows real problems.
 		} finally {
-			reading = false;
+			if (reading === t) reading = null;
 		}
 	}
 
@@ -171,6 +184,7 @@
 	$effect(() => {
 		void name;
 		untrack(() => {
+			current.start();
 			d = null;
 			error = null;
 			phpError = null;

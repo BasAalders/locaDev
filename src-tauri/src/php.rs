@@ -289,11 +289,18 @@ pub async fn php_set_default(app: AppHandle, minor: String) -> Result<(), String
 #[tauri::command]
 pub async fn set_site_php(app: AppHandle, name: String, minor: String) -> Result<(), String> {
     with_sites(app, move |s| {
-        let all = installed_php(&s.dirs);
-        ensure_php_ini(&s.dirs, &minor).map_err(|e| format!("could not write php.ini: {e:#}"))?;
+        let all = prepare_site_php(&s.dirs, &minor)?;
         s.set_php(&name, &minor, &all).map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Checks `minor` is an installed version before it is used in a path, then
+/// makes sure its php.ini exists. Returns the installed versions.
+fn prepare_site_php(dirs: &DataDirs, minor: &str) -> Result<Vec<String>, String> {
+    let all = installed(dirs, minor)?;
+    ensure_php_ini(dirs, minor).map_err(|e| format!("could not write php.ini: {e:#}"))?;
+    Ok(all)
 }
 
 fn ini_path(dirs: &DataDirs, minor: &str) -> PathBuf {
@@ -526,6 +533,18 @@ mod tests {
         let p = dir.path().join("php.ini");
         std::fs::write(&p, text).unwrap();
         (dir, p)
+    }
+
+    #[test]
+    fn site_php_checks_the_version_before_writing_anything() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        for bad in ["7.4", "../../evil", ""] {
+            let e = prepare_site_php(&dirs, bad).unwrap_err();
+            assert!(e.contains("is not installed"), "{bad}: {e}");
+        }
+        assert!(!tmp.path().join("evil").exists());
+        assert!(!dirs.php("7.4").join("php.ini").exists());
     }
 
     #[test]

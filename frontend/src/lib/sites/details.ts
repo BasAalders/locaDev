@@ -39,3 +39,17 @@ export function mergeAll(chunks: { name: string; text: string }[]): string[] {
 export function stateWord(p: ProcView): string {
 	return p.state === 'running' ? 'Running' : p.state === 'crashed' ? 'Crashed' : 'Stopped';
 }
+
+/**
+ * Which of several overlapping requests is the newest. `start()` when the
+ * subject changes (Split picked another site); a reply whose number is no
+ * longer current is dropped, so it can't land on the wrong site.
+ */
+export function latest() {
+	let n = 0;
+	return {
+		start: () => ++n,
+		peek: () => n,
+		isCurrent: (t: number) => t === n
+	};
+}
