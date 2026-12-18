@@ -194,6 +194,18 @@ impl RealEffects {
         self.sup.stop_all();
     }
 
+    /// `(name, pid)` of every process the supervisor has running.
+    pub fn running_pids(&self) -> Vec<(String, u32)> {
+        self.sup
+            .status()
+            .into_iter()
+            .filter_map(|p| match p.state {
+                ProcState::Running { pid } => Some((p.name, pid)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn is_running(&self, name: &str) -> bool {
         self.sup
             .status()

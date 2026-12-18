@@ -14,6 +14,7 @@ mod shortcuts;
 mod sys;
 mod tray;
 pub mod update;
+mod usage;
 
 use effects::RealEffects;
 use locadev_core::control::authorize;
@@ -105,6 +106,8 @@ pub fn run() {
             }
             start_control_server(app.handle().clone(), sites);
             app.manage(update::UpdateState::default());
+            app.manage(usage::UsageState::default());
+            usage::start_sampler(app.handle().clone());
             if let Some(dir) = std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(|p| p.to_path_buf()))
@@ -139,6 +142,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            usage::dashboard,
             commands::get_settings,
             commands::setup_status,
             commands::run_setup,
