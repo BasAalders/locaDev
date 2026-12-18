@@ -145,14 +145,17 @@ pub async fn share_site(app: AppHandle, name: String) -> Result<(), String> {
         if state.gate.current() == Some(Work::Update) {
             return Err("locaDev is installing an update. Share after it has restarted.".into());
         }
-        let log = {
+        let (log, attempt) = {
             let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
             // Share again after the tunnel died: clear the dead share first.
             if sites.shares.contains_key(&name) && !tunnel_alive(&sites, &name) {
                 let _ = sites.stop_share(&name);
             }
-            sites.begin_share(&name).map_err(|e| e.to_string())?;
-            sites.dirs.site_logs(&name).join("share.log")
+            let ticket = sites.begin_share(&name).map_err(|e| e.to_string())?;
+            (
+                sites.dirs.site_logs(&name).join("share.log"),
+                ticket.attempt,
+            )
         };
         changed(&app);
         let alive = || match state.sites.try_lock() {
@@ -161,16 +164,13 @@ pub async fn share_site(app: AppHandle, name: String) -> Result<(), String> {
             Err(_) => true,
         };
         let link = wait_for_link(&log, alive, LINK_TIMEOUT);
-        let r = {
-            let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
-            match link {
-                Ok(url) => sites.finish_share(&name, &url).map_err(|e| e.to_string()),
-                Err(e) => {
-                    sites.abandon_share(&name);
-                    Err(e)
-                }
-            }
-        };
+        // A share stopped or replaced meanwhile ends quietly.
+        let r = state
+            .sites
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .end_wait(&name, attempt, link)
+            .map_err(|e| e.to_string());
         changed(&app);
         r
     })
@@ -342,7 +342,10 @@ mod tests {
         assert!(share_view(&on(false), true, &log, Some(5173), false).vite_changed);
         assert!(!share_view(&on(false), true, &log, None, false).vite_changed);
         let s = share_view(
-            &ShareState::Starting { port: 47900 },
+            &ShareState::Starting {
+                port: 47900,
+                attempt: 1,
+            },
             true,
             &log,
             None,
