@@ -3,6 +3,7 @@
 use crate::{AppState, setup, tray};
 use locadev_core::config::Site;
 use locadev_core::devscript::{DevPlan, Install, dev_proc_name};
+use locadev_core::inside::Inside;
 use locadev_core::logtail::read_from;
 use locadev_core::names::NameError;
 use locadev_core::paths::DataDirs;
@@ -522,6 +523,21 @@ pub async fn add_sites(app: AppHandle, paths: Vec<String>) -> Vec<BatchItem> {
             .collect()
     })
     .await
+}
+
+/// What a folder holds before it is added: is it a project, or does it
+/// hold projects? Reads only.
+#[tauri::command]
+pub async fn look_inside(app: AppHandle, path: String) -> Result<Inside, String> {
+    let added: Vec<PathBuf> = read_sites(app, |_, s| {
+        s.cfg.sites.iter().map(|x| x.path.clone()).collect()
+    })
+    .await;
+    tauri::async_runtime::spawn_blocking(move || {
+        locadev_core::inside::look_inside(&PathBuf::from(path), &added)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

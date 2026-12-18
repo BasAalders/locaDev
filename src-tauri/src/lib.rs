@@ -149,6 +149,7 @@ pub fn run() {
             commands::open_mail_inbox,
             commands::add_site,
             commands::add_sites,
+            commands::look_inside,
             commands::remove_site,
             commands::set_site_on,
             commands::open_site,

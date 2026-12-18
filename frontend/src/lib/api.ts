@@ -98,6 +98,9 @@ export type BatchItem =
 	| { kind: 'error'; message: string };
 /** Several folders with one hosts change (one Windows prompt); results in order. */
 export const addSites = (paths: string[]) => invoke<BatchItem[]>('add_sites', { paths });
+export type Inner = { path: string; name: string; added: boolean };
+export type Inside = { isProject: boolean; projects: Inner[] };
+export const lookInside = (path: string) => invoke<Inside>('look_inside', { path });
 export const removeSite = (name: string) => invoke<void>('remove_site', { name });
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
