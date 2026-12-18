@@ -265,6 +265,24 @@ Like vpsManager's server update: fetch the new commits, build them, swap the pro
 - Data in `%LOCALAPPDATA%\locaDev\`: `bin\` (shims), `tools\` (PHP versions, Node, nginx, …), `data\` (MariaDB, Meilisearch, Mailpit), `certs\`, `logs\`, `config.json` (sites, settings), `path-backups\`, `source\` (the app's own clone for self-update, §6.10).
 - Settings and sites in one JSON file *(my call: no database needed for a single-user desktop app)*.
 
+### 6.12 Use locaDev's services in an existing project's `.env` (owner request, 2026-12-18; not designed yet)
+
+The owner wants a **per-site switch** that points an existing project's `.env` at locaDev's own services, plus a **Restore** that puts the original back. Every other value in the file stays as it was.
+
+- **Switch on:** locaDev keeps a copy of the current `.env`, then changes only the connection settings for its own services:
+  - database: `DB_HOST=127.0.0.1`, `DB_PORT=3306` (and user/password, see the questions below);
+  - Meilisearch: `MEILISEARCH_HOST=http://127.0.0.1:7700`, with no key locally;
+  - Mailpit: `MAIL_HOST=127.0.0.1`, `MAIL_PORT=1025`;
+  - `APP_URL=https://<name>.bas`.
+- **Restore:** puts the kept copy back exactly as it was.
+- This is a change the owner asks for with a switch, so it doesn't break the anti-goal "changing an existing project's files behind the owner's back" (§2).
+- Questions to settle when it is planned (brainstorm first):
+  1. Where the copy lives. *Proposal:* in the data folder (`data\env-backups\<site>\`), not in the project, so it can't end up in git.
+  2. What happens if the owner edits `.env` while the switch is on. *Proposal:* Restore warns and shows what changed.
+  3. Whether `DB_USERNAME`/`DB_PASSWORD` change too. *Proposal:* no. locaDev already makes that user on its MariaDB (§6.4).
+  4. Whether to handle Redis, `DB_CONNECTION` (`sqlite` → `mysql`) and Sail names such as `DB_HOST=mysql`.
+  5. Which milestone it belongs to.
+
 ## 7. Security
 
 - Everything listens on `127.0.0.1` only.
@@ -301,7 +319,9 @@ Each milestone gets its own plan before work starts and ends usable and testable
 
 ## 11. Open questions (owner to answer)
 
-None. Both answered on 2026-12-17: closing keeps the app in the tray (§5.7); the look is one shared package (§6.6).
+- §6.12 (owner request, 2026-12-18): the `.env` switch and Restore. Its questions get answered at its brainstorm, as is its milestone.
+
+Answered on 2026-12-17: closing keeps the app in the tray (§5.7); the look is one shared package (§6.6).
 
 ## 12. Decisions made by Claude (owner may override)
 
