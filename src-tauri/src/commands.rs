@@ -34,6 +34,14 @@ pub struct SettingsView {
     pub commit: String,
     pub data_dir: String,
     pub default_php: String,
+    pub projects_dir: String,
+    pub logs_dir: String,
+    /// The Run value starts this exe (design §6.14).
+    pub start_with_windows: bool,
+    /// The Run value could not be read.
+    pub start_with_windows_error: Option<String>,
+    pub installed_php: Vec<String>,
+    pub ports: Vec<locadev_core::ports::PortInfo>,
 }
 
 /// `add_site`'s error: a clash asks for another name.
@@ -335,11 +343,101 @@ pub(crate) async fn read_sites<T: Send + 'static>(
 
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> SettingsView {
-    read_sites(app, |_, sites| SettingsView {
-        version: crate::VERSION.into(),
-        commit: crate::COMMIT.into(),
-        data_dir: sites.dirs.root.display().to_string(),
-        default_php: sites.cfg.settings.default_php.clone(),
+    let (start_with_windows, start_with_windows_error) = start_with_windows_state();
+    read_sites(app, move |state, sites| {
+        use locadev_core::ports;
+        let installed_php = crate::php::installed_php(&sites.dirs);
+        let control_port = sites.cfg.settings.control_port;
+        let list = ports::port_list(&installed_php, control_port);
+        let running: Vec<String> = sites
+            .effects
+            .running_pids()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let all: Vec<u16> = list.iter().map(|(p, _)| *p).collect();
+        let taken = ports::check_ports(&all);
+        let control_up = state.control_up.load(std::sync::atomic::Ordering::Relaxed);
+        SettingsView {
+            version: crate::VERSION.into(),
+            commit: crate::COMMIT.into(),
+            data_dir: sites.dirs.root.display().to_string(),
+            default_php: sites.cfg.settings.default_php.clone(),
+            projects_dir: sites.cfg.settings.projects_dir.display().to_string(),
+            logs_dir: sites.dirs.logs().display().to_string(),
+            start_with_windows,
+            start_with_windows_error,
+            installed_php,
+            ports: ports::classify(list, &running, control_port, control_up, &taken),
+        }
+    })
+    .await
+}
+
+/// On only when the Run value names this exe; an old exe's value reads off.
+fn start_with_windows_state() -> (bool, Option<String>) {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            return (
+                false,
+                Some(format!("locaDev could not find its own exe: {e}")),
+            );
+        }
+    };
+    match crate::sys::autostart::get() {
+        Ok(v) => (
+            v.is_some_and(|v| locadev_core::autostart::is_ours(&v, &exe)),
+            None,
+        ),
+        Err(e) => (
+            false,
+            Some(format!("Could not read the startup setting: {e}")),
+        ),
+    }
+}
+
+#[tauri::command]
+pub async fn set_projects_dir(app: AppHandle, path: String) -> Result<(), String> {
+    with_sites(app, move |sites| {
+        sites
+            .set_projects_dir(std::path::Path::new(path.trim()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// On writes the Run value for this exe (replacing an old exe's); off removes it.
+#[tauri::command]
+pub async fn set_start_with_windows(on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if on {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("locaDev could not find its own exe: {e}"))?;
+            crate::sys::autostart::set(&exe)
+        } else {
+            crate::sys::autostart::clear()
+        }
+        .map_err(|e| format!("Could not change the startup setting: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_data_folder(app: AppHandle) -> Result<(), String> {
+    read_sites(app, |_, sites| {
+        crate::open::open(&sites.dirs.root.display().to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_logs_folder(app: AppHandle) -> Result<(), String> {
+    read_sites(app, |_, sites| {
+        let logs = sites.dirs.logs();
+        std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+        crate::open::open(&logs.display().to_string())
     })
     .await
 }

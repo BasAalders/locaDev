@@ -543,6 +543,34 @@ impl<E: Effects> Sites<E> {
         Ok(())
     }
 
+    /// Where New site makes projects. Must be absolute, and its drive must
+    /// exist; the folder itself may be missing (New site creates it).
+    pub fn set_projects_dir(&mut self, dir: &Path) -> Result<(), SiteError> {
+        if dir.as_os_str().is_empty() {
+            return Err(SiteError::Other("Choose a folder for new projects.".into()));
+        }
+        if !dir.is_absolute() {
+            return Err(SiteError::Other(format!(
+                "\"{}\" is not a full path: choose a folder like C:\\Users\\you\\Sites.",
+                dir.display()
+            )));
+        }
+        if let Some(root) = dir.ancestors().last()
+            && !root.exists()
+        {
+            return Err(SiteError::Other(format!(
+                "The drive {} is not there.",
+                root.display()
+            )));
+        }
+        let old = std::mem::replace(&mut self.cfg.settings.projects_dir, dir.to_path_buf());
+        if let Err(e) = self.save() {
+            self.cfg.settings.projects_dir = old;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
     /// Turns a site on or off. Never touches the hosts file.
     pub fn set_on(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
         let Some(site) = self.cfg.site(name).cloned() else {
@@ -1151,6 +1179,41 @@ mod tests {
         assert!(e.to_string().contains("PHP 7.4 is not installed"), "{e}");
         assert!(t.sites.set_php("gone", "8.3", &installed()).is_err());
         assert_eq!(saved(&t).site("shop").unwrap().php, "8.4");
+    }
+
+    #[test]
+    fn projects_dir_refuses_relative_and_empty() {
+        let mut t = setup();
+        let before = saved(&t).settings.projects_dir;
+        let e = t.sites.set_projects_dir(Path::new("")).unwrap_err();
+        assert!(e.to_string().contains("Choose a folder"), "{e}");
+        let e = t.sites.set_projects_dir(Path::new("Sites")).unwrap_err();
+        assert!(e.to_string().contains("full path"), "{e}");
+        assert_eq!(saved(&t).settings.projects_dir, before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn projects_dir_on_missing_drive_refused() {
+        let mut t = setup();
+        let drive = ('D'..='Z')
+            .rev()
+            .find(|d| !Path::new(&format!("{d}:\\")).exists())
+            .expect("a free drive letter");
+        let e = t
+            .sites
+            .set_projects_dir(Path::new(&format!("{drive}:\\Sites")))
+            .unwrap_err();
+        assert!(e.to_string().contains("drive"), "{e}");
+    }
+
+    #[test]
+    fn projects_dir_saved() {
+        let mut t = setup();
+        let dir = t.projects.join("not made yet");
+        t.sites.set_projects_dir(&dir).unwrap();
+        assert_eq!(saved(&t).settings.projects_dir, dir);
+        assert_eq!(t.sites.cfg.settings.projects_dir, dir);
     }
 
     #[test]

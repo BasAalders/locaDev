@@ -52,6 +52,8 @@ pub struct AppState {
     pub new_site: newsite::JobSlot,
     /// New site and Update: one at a time.
     pub gate: std::sync::Arc<locadev_core::gate::Gate>,
+    /// False once the control server failed to start (Settings' port list).
+    pub control_up: std::sync::atomic::AtomicBool,
 }
 
 fn job_warning(e: &str) -> String {
@@ -103,6 +105,7 @@ pub fn run() {
                 installs: Default::default(),
                 new_site: Default::default(),
                 gate: Default::default(),
+                control_up: std::sync::atomic::AtomicBool::new(true),
             });
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {
@@ -125,6 +128,11 @@ pub fn run() {
                 std::thread::spawn(move || php::refresh_shims(&handle));
             }
             tray::create(app.handle())?;
+            // The window starts hidden; Start with Windows (`--autostart`)
+            // leaves it in the tray, any other start shows it.
+            if !std::env::args().any(|a| a == "--autostart") {
+                tray::show_window(app.handle());
+            }
             update::start_checks(app.handle().clone());
             // nginx serves the off pages while the app runs (after the first
             // setup; tools a later update adds don't hold it back).
@@ -179,6 +187,10 @@ pub fn run() {
             commands::set_env_switch,
             commands::open_site,
             commands::open_folder,
+            commands::set_projects_dir,
+            commands::set_start_with_windows,
+            commands::open_data_folder,
+            commands::open_logs_folder,
             share::share_site,
             share::stop_share,
             share::share_notice_needed,
@@ -288,6 +300,9 @@ fn start_control_server(app: tauri::AppHandle, sites: SharedSites) {
     });
     tauri::async_runtime::spawn(async move {
         if let Err(e) = control_server::serve(port, turn_on).await {
+            app2.state::<AppState>()
+                .control_up
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             warn(
                 &app2,
                 format!(
