@@ -2,6 +2,7 @@
 //! statement comes from `db`; this file only runs them and turns the answers
 //! into cells. The caller checks first that locaDev's MariaDB is the one running.
 
+use std::path::Path;
 use std::time::Duration;
 
 use mysql::consts::CapabilityFlags;
@@ -38,6 +39,33 @@ pub struct RowsPage {
 }
 
 const GONE: &str = "This row is gone or its key changed. Reload the page.";
+/// Another server answered on locaDev's port.
+pub const NOT_OURS: &str = "The MariaDB on this port isn't locaDev's own, so it isn't shown. Stop the other one and start locaDev's here.";
+
+/// Whether the folder a server reports is `ours`: separators, a trailing
+/// slash and (on Windows) case don't count.
+pub fn same_dir(reported: &str, ours: &Path, ignore_case: bool) -> bool {
+    fn norm(p: &str, ignore_case: bool) -> String {
+        let p = p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        if ignore_case {
+            p.to_lowercase()
+        } else {
+            p.to_string()
+        }
+    }
+    let r = norm(reported, ignore_case);
+    if r.is_empty() {
+        return false;
+    }
+    let mut candidates = vec![ours.to_path_buf()];
+    if let Ok(c) = std::fs::canonicalize(ours) {
+        candidates.push(c);
+    }
+    candidates
+        .iter()
+        .any(|o| norm(&o.to_string_lossy(), ignore_case) == r)
+}
 
 pub struct Db {
     conn: Conn,
@@ -60,6 +88,17 @@ impl Db {
             .map_err(|e| DbError::Server(format!("Can't connect to MariaDB: {}", message(e))))?;
         conn.query_drop("SET NAMES utf8mb4").map_err(server)?;
         Ok(Db { conn })
+    }
+
+    /// Connects, then checks the server keeps its data in `datadir`: only
+    /// locaDev's own MariaDB does, whoever else may have taken the port.
+    pub fn connect_own(port: u16, datadir: &Path) -> Result<Db, DbError> {
+        let mut db = Db::connect(port)?;
+        let reported: Option<String> = db.conn.query_first("SELECT @@datadir").map_err(server)?;
+        match reported {
+            Some(r) if same_dir(&r, datadir, cfg!(windows)) => Ok(db),
+            _ => Err(DbError::Refused(NOT_OURS.into())),
+        }
     }
 
     /// The owner's databases, sorted, without MariaDB's own.
@@ -194,7 +233,7 @@ impl Db {
         &mut self,
         db: &str,
         table: &str,
-        key: &[String],
+        key: &db::Key,
         column: &str,
         value: Option<String>,
     ) -> Result<(), DbError> {
@@ -216,7 +255,7 @@ impl Db {
             .map_err(server)
     }
 
-    pub fn delete_row(&mut self, db: &str, table: &str, key: &[String]) -> Result<(), DbError> {
+    pub fn delete_row(&mut self, db: &str, table: &str, key: &db::Key) -> Result<(), DbError> {
         let info = self.table_info(db, table)?;
         let sql = db::delete_row(db, table, &info, key)?;
         self.write_one(sql)
@@ -303,6 +342,46 @@ mod tests {
                 .conn
                 .query_drop(format!("DROP DATABASE IF EXISTS `{}`", self.name));
         }
+    }
+
+    #[test]
+    fn data_folders_compare_without_separators_trailing_slashes_or_case_on_windows() {
+        let ours = Path::new(r"C:\Users\bas\AppData\Local\locaDev\data\mariadb");
+        assert!(same_dir(
+            r"C:\Users\bas\AppData\Local\locaDev\data\mariadb\",
+            ours,
+            true
+        ));
+        assert!(same_dir(
+            "c:/users/BAS/appdata/local/locadev/data/mariadb/",
+            ours,
+            true
+        ));
+        assert!(!same_dir("C:/xampp/mysql/data/", ours, true));
+        // A folder whose name only starts with ours is not ours.
+        assert!(!same_dir(
+            r"C:\Users\bas\AppData\Local\locaDev\data\mariadb2\",
+            ours,
+            true
+        ));
+        // Linux keeps case.
+        let lin = Path::new("/home/u/locaDev/data/mariadb");
+        assert!(same_dir("/home/u/locaDev/data/mariadb/", lin, false));
+        assert!(!same_dir("/home/u/locadev/data/mariadb/", lin, false));
+        assert!(!same_dir("", lin, false));
+    }
+
+    #[test]
+    #[ignore = "needs MariaDB on 127.0.0.1:3306 (root, no password)"]
+    fn a_server_with_another_data_folder_is_refused() {
+        let err = Db::connect_own(3306, Path::new("/nowhere/locaDev/data/mariadb"))
+            .err()
+            .expect("another server's data folder is refused");
+        assert_eq!(err, DbError::Refused(NOT_OURS.into()));
+        // The server's own folder is accepted.
+        let mut probe = Db::connect(3306).unwrap();
+        let dir: String = probe.conn.query_first("SELECT @@datadir").unwrap().unwrap();
+        assert!(Db::connect_own(3306, Path::new(&dir)).is_ok());
     }
 
     fn q(page: u64, sort: Option<(&str, SortDir)>, search: &str) -> RowsQuery {
@@ -461,8 +540,14 @@ mod tests {
         let name = t.name.clone();
         let tbl = "we`ird";
         let evil = "'; DROP TABLE x; --";
-        t.db.update_cell(&name, tbl, &["1".into()], "a b", Some(evil.into()))
-            .unwrap();
+        t.db.update_cell(
+            &name,
+            tbl,
+            &[("id".into(), "1".into())],
+            "a b",
+            Some(evil.into()),
+        )
+        .unwrap();
         t.db.insert_row(&name, tbl, &[("a b".into(), Some("één 🎉".into()))])
             .unwrap();
         let page = t.db.rows(&name, tbl, &q(0, None, "")).unwrap();
@@ -472,10 +557,17 @@ mod tests {
         assert_eq!(t.db.rows(&name, tbl, &q(0, None, "a_b")).unwrap().total, 1);
         assert_eq!(t.db.rows(&name, tbl, &q(0, None, "🎉")).unwrap().total, 1);
         assert_eq!(t.db.rows(&name, tbl, &q(0, None, "DROP")).unwrap().total, 1);
-        t.db.update_cell(&name, tbl, &["2".into()], "a b", Some("100% sure".into()))
-            .unwrap();
+        t.db.update_cell(
+            &name,
+            tbl,
+            &[("id".into(), "2".into())],
+            "a b",
+            Some("100% sure".into()),
+        )
+        .unwrap();
         assert_eq!(t.db.rows(&name, tbl, &q(0, None, "100%")).unwrap().total, 1);
-        t.db.delete_row(&name, tbl, &["3".into()]).unwrap();
+        t.db.delete_row(&name, tbl, &[("id".into(), "3".into())])
+            .unwrap();
         assert_eq!(t.db.rows(&name, tbl, &q(0, None, "")).unwrap().total, 2);
     }
 
@@ -487,10 +579,16 @@ mod tests {
             "INSERT INTO users VALUES (1, 'a')",
         ]);
         let name = t.name.clone();
-        let err =
-            t.db.update_cell(&name, "users", &["9".into()], "name", Some("x".into()));
+        let err = t.db.update_cell(
+            &name,
+            "users",
+            &[("id".into(), "9".into())],
+            "name",
+            Some("x".into()),
+        );
         assert_eq!(err, Err(DbError::Refused(GONE.into())));
-        let err = t.db.delete_row(&name, "users", &["9".into()]);
+        let err =
+            t.db.delete_row(&name, "users", &[("id".into(), "9".into())]);
         assert_eq!(err, Err(DbError::Refused(GONE.into())));
     }
 
@@ -502,8 +600,14 @@ mod tests {
             "INSERT INTO users VALUES (1, 'a')",
         ]);
         let name = t.name.clone();
-        t.db.update_cell(&name, "users", &["1".into()], "name", Some("a".into()))
-            .unwrap();
+        t.db.update_cell(
+            &name,
+            "users",
+            &[("id".into(), "1".into())],
+            "name",
+            Some("a".into()),
+        )
+        .unwrap();
     }
 
     #[test]

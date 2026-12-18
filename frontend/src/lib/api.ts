@@ -319,8 +319,11 @@ export const dbLeave = () => invoke<void>('db_leave');
 export const dbDatabases = () => invoke<string[]>('db_databases');
 export const dbTables = (db: string) => invoke<TableSummary[]>('db_tables', { db });
 export const dbRows = (db: string, table: string, query: RowsQuery) => invoke<RowsPage>('db_rows', { db, table, query });
-export const dbUpdate = (db: string, table: string, key: string[], column: string, value: string | null) =>
+/** A row's key as [column, value] pairs, in key order. */
+export type RowKey = [string, string][];
+
+export const dbUpdate = (db: string, table: string, key: RowKey, column: string, value: string | null) =>
 	invoke<void>('db_update', { db, table, key, column, value });
 export const dbInsert = (db: string, table: string, values: [string, string | null][]) =>
 	invoke<void>('db_insert', { db, table, values });
-export const dbDelete = (db: string, table: string, key: string[]) => invoke<void>('db_delete', { db, table, key });
+export const dbDelete = (db: string, table: string, key: RowKey) => invoke<void>('db_delete', { db, table, key });

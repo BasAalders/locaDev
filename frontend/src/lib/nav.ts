@@ -11,13 +11,35 @@ export interface NavItem {
 	icon: Component;
 }
 
-export const NAV: readonly NavItem[] = [
-	{ label: 'Dashboard', href: '/dashboard', icon: Gauge },
-	{ label: 'Sites', href: '/', icon: Globe },
-	{ label: 'Databases', href: '/databases', icon: Database },
-	{ label: 'Mail', href: '/mail', icon: Mail },
-	{ label: 'Settings', href: '/settings', icon: Settings }
+export interface NavGroup {
+	/** A small heading above the group; null for the top group. */
+	label: string | null;
+	items: readonly NavItem[];
+}
+
+/** The sidebar's groups, top to bottom. */
+export const NAV_GROUPS: readonly NavGroup[] = [
+	{
+		label: null,
+		items: [
+			{ label: 'Dashboard', href: '/dashboard', icon: Gauge },
+			{ label: 'Sites', href: '/', icon: Globe }
+		]
+	},
+	{
+		label: 'Tools',
+		items: [
+			{ label: 'Databases', href: '/databases', icon: Database },
+			{ label: 'Mail', href: '/mail', icon: Mail }
+		]
+	}
 ];
+
+/** Pinned to the bottom of the sidebar. */
+export const NAV_FOOT: readonly NavItem[] = [{ label: 'Settings', href: '/settings', icon: Settings }];
+
+/** Every item, in sidebar order. */
+export const NAV: readonly NavItem[] = [...NAV_GROUPS.flatMap((g) => g.items), ...NAV_FOOT];
 
 /** `/` matches itself, a site's details (`/site`) and New site's progress (`/new`); other items match their sub-pages too. */
 export function isCurrent(href: string, path: string): boolean {

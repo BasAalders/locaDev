@@ -28,3 +28,16 @@ describe('nav', () => {
 		expect(isCurrent('/', '/news')).toBe(false);
 	});
 });
+
+describe('sidebar groups', () => {
+	it('Dashboard and Sites on top, Databases and Mail under Tools, Settings at the foot', async () => {
+		const { NAV_GROUPS, NAV_FOOT, NAV } = await import('../../src/lib/nav');
+		expect(NAV_GROUPS.map((g) => [g.label, g.items.map((i) => i.label)])).toEqual([
+			[null, ['Dashboard', 'Sites']],
+			['Tools', ['Databases', 'Mail']]
+		]);
+		expect(NAV_FOOT.map((i) => i.label)).toEqual(['Settings']);
+		// Every item is still in NAV, in sidebar order, so titles keep working.
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'Settings']);
+	});
+});

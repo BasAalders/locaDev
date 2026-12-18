@@ -194,12 +194,18 @@ fn find_column<'a>(t: &'a TableInfo, name: &str) -> Result<&'a Column, DbError> 
         .ok_or_else(|| DbError::Refused(format!("There is no column {name} in this table.")))
 }
 
-/// Checks the table can be written and the key names one row; returns the WHERE.
-fn key_filter(t: &TableInfo, key: &[String]) -> Result<String, DbError> {
+/// A row's primary key as (column, value) pairs, in key order.
+pub type Key = [(String, String)];
+
+/// Checks the table can be written and the key names this table's key columns,
+/// in order, so a row picked elsewhere can't land here; returns the WHERE.
+fn key_filter(t: &TableInfo, key: &Key) -> Result<String, DbError> {
     if let Some(reason) = read_only_reason(t) {
         return Err(DbError::Refused(reason.into()));
     }
-    if key.len() != t.primary_key.len() {
+    let names_match = key.len() == t.primary_key.len()
+        && key.iter().zip(&t.primary_key).all(|((n, _), k)| n == k);
+    if !names_match {
         return Err(DbError::Refused(
             "That row's key doesn't match this table. Reload the page.".into(),
         ));
@@ -234,14 +240,14 @@ pub fn update_cell(
     db: &str,
     table: &str,
     t: &TableInfo,
-    key: &[String],
+    key: &Key,
     column: &str,
     value: Option<String>,
 ) -> Result<Sql, DbError> {
     let filter = key_filter(t, key)?;
     let c = writable(t, column, &value)?;
     let mut params = vec![value];
-    params.extend(key.iter().cloned().map(Some));
+    params.extend(key.iter().map(|(_, v)| Some(v.clone())));
     Ok(Sql {
         text: format!(
             "UPDATE {}.{} SET {} = ? WHERE {filter} LIMIT 1",
@@ -287,7 +293,7 @@ pub fn insert_row(
 }
 
 /// Deletes the row whose primary key is `key`.
-pub fn delete_row(db: &str, table: &str, t: &TableInfo, key: &[String]) -> Result<Sql, DbError> {
+pub fn delete_row(db: &str, table: &str, t: &TableInfo, key: &Key) -> Result<Sql, DbError> {
     let filter = key_filter(t, key)?;
     Ok(Sql {
         text: format!(
@@ -295,7 +301,7 @@ pub fn delete_row(db: &str, table: &str, t: &TableInfo, key: &[String]) -> Resul
             quote_ident(db),
             quote_ident(table)
         ),
-        params: key.iter().cloned().map(Some).collect(),
+        params: key.iter().map(|(_, v)| Some(v.clone())).collect(),
     })
 }
 
@@ -390,7 +396,7 @@ mod tests {
             "shop",
             "we`ird",
             &t,
-            &["1".into()],
+            &[("id".into(), "1".into())],
             "select",
             Some(value.into()),
         )
@@ -520,7 +526,10 @@ mod tests {
             primary_key: vec!["user_id".into(), "role_id".into()],
             is_view: false,
         };
-        let key = vec!["3".to_string(), "7".to_string()];
+        let key = vec![
+            ("user_id".to_string(), "3".to_string()),
+            ("role_id".to_string(), "7".to_string()),
+        ];
         let up = update_cell("shop", "role_user", &t, &key, "note", None).unwrap();
         assert!(
             up.text
@@ -535,6 +544,37 @@ mod tests {
         assert_eq!(del.params, vec![Some("3".into()), Some("7".into())]);
         let (rows, _) = select_rows("shop", "role_user", &t, &q(0, None, "")).unwrap();
         assert!(rows.text.contains("ORDER BY `user_id`, `role_id` LIMIT"));
+    }
+
+    #[test]
+    fn a_key_must_name_the_tables_key_columns() {
+        // A row picked in another table with the same number of key parts.
+        let t = users();
+        let wrong = vec![("user_id".to_string(), "5".to_string())];
+        let msg = "That row's key doesn't match this table. Reload the page.";
+        assert_eq!(
+            refused(update_cell(
+                "d",
+                "users",
+                &t,
+                &wrong,
+                "name",
+                Some("x".into())
+            )),
+            msg
+        );
+        assert_eq!(refused(delete_row("d", "users", &t, &wrong)), msg);
+        // The parts of a composite key, swapped.
+        let rt = TableInfo {
+            columns: vec![col("user_id", "int(11)"), col("role_id", "int(11)")],
+            primary_key: vec!["user_id".into(), "role_id".into()],
+            is_view: false,
+        };
+        let swapped = vec![
+            ("role_id".to_string(), "7".to_string()),
+            ("user_id".to_string(), "3".to_string()),
+        ];
+        assert_eq!(refused(delete_row("d", "role_user", &rt, &swapped)), msg);
     }
 
     #[test]
@@ -561,7 +601,11 @@ mod tests {
             ),
         ] {
             assert_eq!(read_only_reason(t), Some(reason));
-            let key = vec!["1".to_string(); t.primary_key.len()];
+            let key: Vec<(String, String)> = t
+                .primary_key
+                .iter()
+                .map(|k| (k.clone(), "1".to_string()))
+                .collect();
             assert_eq!(
                 refused(update_cell("d", "t", t, &key, "name", Some("x".into()))),
                 reason
@@ -582,7 +626,7 @@ mod tests {
     #[test]
     fn unknown_columns_and_bad_input_are_refused() {
         let t = users();
-        let k = vec!["1".to_string()];
+        let k = vec![("id".to_string(), "1".to_string())];
         // A column that isn't in the table.
         refused(update_cell("d", "users", &t, &k, "nope", Some("x".into())));
         refused(insert_row(
@@ -613,7 +657,12 @@ mod tests {
         ));
         // A key of the wrong length.
         refused(update_cell("d", "users", &t, &[], "name", Some("x".into())));
-        refused(delete_row("d", "users", &t, &["1".into(), "2".into()]));
+        refused(delete_row(
+            "d",
+            "users",
+            &t,
+            &[("id".into(), "1".into()), ("id".into(), "2".into())],
+        ));
         // NULL for a non-null column; nullable is fine.
         refused(update_cell("d", "users", &t, &k, "name", None));
         refused(insert_row("d", "users", &t, &[("name".into(), None)]));

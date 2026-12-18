@@ -63,11 +63,14 @@ pub fn group_of(name: &str) -> Option<GroupKey> {
 
 /// Sums CPU (as a share of the whole PC) and RAM per group. A process counts
 /// once, in the group of its nearest ancestor that is `own_pid` or one of the
-/// supervisor's running `roots`; a process under neither is not ours.
+/// supervisor's running `roots`; a process under neither is not ours. Nor is a
+/// process at or under one of `opened`: programs the app opened for the owner
+/// (PhpStorm, a terminal), which are theirs, not locaDev's.
 pub fn measure(
     procs: &[ProcSample],
     roots: &[(String, u32)],
     own_pid: u32,
+    opened: &[u32],
     cpus: usize,
 ) -> BTreeMap<GroupKey, Usage> {
     let cpus = cpus.max(1) as f32;
@@ -81,6 +84,9 @@ pub fn measure(
         let mut cur = p;
         let mut found = None;
         for _ in 0..MAX_STEPS {
+            if opened.contains(&cur.pid) {
+                break;
+            }
             if cur.pid == own_pid {
                 found = Some(GroupKey::App);
                 break;
@@ -203,7 +209,7 @@ mod tests {
             p(21, Some(20), 6, 1.0, 60),
             p(30, Some(1), 5, 1.0, 70),
         ];
-        let m = measure(&procs, &roots(), 1, 1);
+        let m = measure(&procs, &roots(), 1, &[], 1);
         assert_eq!(m[&GroupKey::Site("shop".into())].mem, 200 + 300 + 400);
         assert_eq!(m[&GroupKey::Site("shop".into())].cpu, 9.0);
         assert_eq!(m[&GroupKey::Web].mem, 110);
@@ -213,10 +219,10 @@ mod tests {
     #[test]
     fn cpu_is_a_share_of_the_whole_pc() {
         let procs = [p(1, None, 0, 0.0, 1), p(20, Some(1), 1, 200.0, 1)];
-        let m = measure(&procs, &roots(), 1, 8);
+        let m = measure(&procs, &roots(), 1, &[], 8);
         assert_eq!(m[&GroupKey::Web].cpu, 25.0);
         // No CPUs reported counts as one.
-        let m = measure(&procs, &roots(), 1, 0);
+        let m = measure(&procs, &roots(), 1, &[], 0);
         assert_eq!(m[&GroupKey::Web].cpu, 200.0);
     }
 
@@ -228,7 +234,7 @@ mod tests {
             p(10, Some(1), 50, 1.0, 10),
             p(40, Some(10), 5, 9.0, 999),
         ];
-        let m = measure(&procs, &roots(), 1, 1);
+        let m = measure(&procs, &roots(), 1, &[], 1);
         assert_eq!(m[&GroupKey::Site("shop".into())].mem, 10);
         assert!(!m.values().any(|u| u.mem == 999));
     }
@@ -240,8 +246,24 @@ mod tests {
             p(999, None, 0, 50.0, 5000),
             p(1000, Some(999), 1, 50.0, 5000),
         ];
-        let m = measure(&procs, &roots(), 1, 1);
+        let m = measure(&procs, &roots(), 1, &[], 1);
         assert!(!m.values().any(|u| u.mem >= 5000));
+    }
+
+    #[test]
+    fn programs_opened_for_the_owner_and_their_children_are_not_locadev() {
+        // PhpStorm (60) and a terminal (70) are started by the app; a composer
+        // run (71) in that terminal is the owner's too.
+        let procs = [
+            p(1, None, 0, 1.0, 100),
+            p(60, Some(1), 5, 30.0, 3000),
+            p(70, Some(1), 5, 1.0, 10),
+            p(71, Some(70), 6, 50.0, 400),
+            p(80, Some(1), 5, 1.0, 20),
+        ];
+        let m = measure(&procs, &roots(), 1, &[60, 70], 1);
+        assert_eq!(m[&GroupKey::App].mem, 100 + 20);
+        assert_eq!(m[&GroupKey::App].cpu, 2.0);
     }
 
     #[test]
@@ -251,7 +273,7 @@ mod tests {
             p(50, Some(51), 1, 5.0, 777),
             p(51, Some(50), 1, 5.0, 777),
         ];
-        let m = measure(&procs, &roots(), 1, 1);
+        let m = measure(&procs, &roots(), 1, &[], 1);
         assert!(!m.values().any(|u| u.mem == 777));
     }
 

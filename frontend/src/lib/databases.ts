@@ -54,3 +54,68 @@ export function insertValues(fields: Record<string, { mode: FieldMode; text: str
 		.filter(([, f]) => f.mode !== 'default')
 		.map(([name, f]) => [name, f.mode === 'null' ? null : f.text]);
 }
+
+/** A row picked out for a write: where it is and its key, taken when the owner picks it. */
+export interface RowRef {
+	db: string;
+	table: string;
+	/** The key as [column, value] pairs, in key order. */
+	key: [string, string][];
+	/** The key as words, for a confirm. */
+	text: string;
+}
+
+export function rowRef(db: string, table: string, info: TableInfo, row: Cell[]): RowRef {
+	const values = keyOf(info, row);
+	return {
+		db,
+		table,
+		key: info.primary_key.map((k, i) => [k, values[i]!]),
+		text: keyText(info, row)
+	};
+}
+
+/** A cell open for editing in the grid. */
+export interface CellEdit {
+	ref: RowRef;
+	column: string;
+	nullable: boolean;
+	/** The starting text; empty for NULL. */
+	text: string;
+	wasNull: boolean;
+}
+
+export function startEdit(db: string, table: string, info: TableInfo, row: Cell[], column: number): CellEdit {
+	const cell = row[column]!;
+	const col = info.columns[column]!;
+	return {
+		ref: rowRef(db, table, info, row),
+		column: col.name,
+		nullable: col.nullable,
+		text: cell.kind === 'text' ? cell.value : '',
+		wasNull: cell.kind === 'null'
+	};
+}
+
+/** What Enter writes, or null when nothing changed. `typed`: the owner typed in the box. */
+export function editResult(e: CellEdit, text: string, typed: boolean): { value: string } | null {
+	if (e.wasNull) return typed ? { value: text } : null;
+	return text === e.text ? null : { value: text };
+}
+
+/** Keys in the cell box: Enter saves, Shift+Enter makes a new line, Escape cancels. */
+export function editKey(k: { key: string; shiftKey: boolean; isComposing: boolean }): 'save' | 'cancel' | null {
+	if (k.isComposing) return null;
+	if (k.key === 'Enter' && !k.shiftKey) return 'save';
+	if (k.key === 'Escape') return 'cancel';
+	return null;
+}
+
+/** Numbers requests, so an answer that arrives after a newer request started can be dropped. */
+export function latest() {
+	let n = 0;
+	return {
+		next: () => ++n,
+		isLatest: (id: number) => id === n
+	};
+}

@@ -74,19 +74,21 @@ pub async fn db_leave(app: AppHandle) {
 }
 
 /// Checks locaDev's MariaDB is running (holding the lock only for that), then
-/// runs `f` on a fresh connection.
+/// runs `f` on a fresh connection to it. The connection checks the server's
+/// data folder, so another server that took the port meanwhile is refused.
 async fn with_db<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        {
+        let datadir = {
             let state = app.state::<AppState>();
             let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
             require_mariadb(&sites.effects.sup.status())?;
-        }
-        let mut db =
-            Db::connect(services::ports(Service::MariaDb)[0]).map_err(|e| e.to_string())?;
+            sites.dirs.data().join("mariadb")
+        };
+        let mut db = Db::connect_own(services::ports(Service::MariaDb)[0], &datadir)
+            .map_err(|e| e.to_string())?;
         f(&mut db).map_err(|e| e.to_string())
     })
     .await
@@ -118,7 +120,7 @@ pub async fn db_update(
     app: AppHandle,
     db: String,
     table: String,
-    key: Vec<String>,
+    key: Vec<(String, String)>,
     column: String,
     value: Option<String>,
 ) -> Result<(), String> {
@@ -143,7 +145,7 @@ pub async fn db_delete(
     app: AppHandle,
     db: String,
     table: String,
-    key: Vec<String>,
+    key: Vec<(String, String)>,
 ) -> Result<(), String> {
     with_db(app, move |c| c.delete_row(&db, &table, &key)).await
 }

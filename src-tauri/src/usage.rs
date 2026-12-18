@@ -23,6 +23,21 @@ pub struct Roots {
 #[derive(Default)]
 pub struct UsageState(pub Mutex<History>);
 
+/// Programs the app opened for the owner (PhpStorm, terminals): theirs, so
+/// they and what runs under them don't count as locaDev's.
+static OPENED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Remembers a program the app opened for the owner.
+pub fn opened_for_owner(pid: u32) {
+    OPENED.lock().unwrap_or_else(|p| p.into_inner()).push(pid);
+}
+
+/// Drops the pids that are no longer running, then returns the rest.
+fn still_open(opened: &mut Vec<u32>, procs: &[ProcSample]) -> Vec<u32> {
+    opened.retain(|pid| procs.iter().any(|p| p.pid == *pid));
+    opened.clone()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RowKind {
@@ -220,7 +235,12 @@ pub fn start_sampler(app: tauri::AppHandle) {
             if !std::mem::replace(&mut primed, true) {
                 continue;
             }
-            let groups = measure(&read_procs(&sys), &roots.pids, own, cpus);
+            let procs = read_procs(&sys);
+            let opened = still_open(
+                &mut OPENED.lock().unwrap_or_else(|p| p.into_inner()),
+                &procs,
+            );
+            let groups = measure(&procs, &roots.pids, own, &opened, cpus);
             usage
                 .0
                 .lock()
@@ -238,6 +258,26 @@ pub fn start_sampler(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opened_programs_are_forgotten_once_they_close() {
+        let procs = |pids: &[u32]| -> Vec<ProcSample> {
+            pids.iter()
+                .map(|&pid| ProcSample {
+                    pid,
+                    parent: None,
+                    start: 0,
+                    cpu: 0.0,
+                    mem: 0,
+                })
+                .collect()
+        };
+        let mut opened = vec![60, 70];
+        assert_eq!(still_open(&mut opened, &procs(&[1, 60, 70])), vec![60, 70]);
+        // PhpStorm closed; its pid may be reused by one of locaDev's own later.
+        assert_eq!(still_open(&mut opened, &procs(&[1, 70])), vec![70]);
+        assert_eq!(opened, vec![70]);
+    }
     use locadev_core::paths::DataDirs;
     use locadev_core::sites::Sites;
     use std::sync::Arc;

@@ -30,16 +30,13 @@
 		dbStatus,
 		dbTables,
 		dbUpdate,
-		type Cell,
-		type Column,
 		type DbStatus,
 		type RowsPage,
 		type SortDir,
 		type TableSummary
 	} from '$lib/api';
-	import { PAGE_ROWS, keyOf, keyText, nextSort, rangeText } from '$lib/databases';
+	import { PAGE_ROWS, latest, nextSort, rangeText, rowRef, type CellEdit, type RowRef } from '$lib/databases';
 	import AddRowModal from '$lib/databases/AddRowModal.svelte';
-	import CellModal from '$lib/databases/CellModal.svelte';
 	import RowsGrid from '$lib/databases/RowsGrid.svelte';
 	import { errorMessage } from '$lib/sites/sites';
 
@@ -47,13 +44,17 @@
 	const table = $derived(page.url.searchParams.get('table'));
 
 	let status = $state<DbStatus | null>(null);
+	// A boolean, so a re-read that finds MariaDB still on doesn't reload again.
+	const on = $derived(status?.state === 'on');
 	let statusError = $state<string | null>(null);
 	let starting = $state(false);
 	let startError = $state<string | null>(null);
 
 	let dbs = $state<string[] | null>(null);
 	let tables = $state<TableSummary[] | null>(null);
-	let rows = $state<RowsPage | null>(null);
+	/** The rows on screen and the table they came from: writes go there. */
+	let rows = $state<(RowsPage & { db: string; table: string }) | null>(null);
+	const requests = latest();
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 
@@ -64,9 +65,9 @@
 	let applied = $state('');
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-	let edit = $state<{ row: number; column: Column; cell: Cell } | null>(null);
 	let adding = $state(false);
-	let deleting = $state<number | null>(null);
+	/** The row to delete, taken when its button was clicked. */
+	let deleting = $state<RowRef | null>(null);
 	let saving = $state(false);
 	let writeError = $state<string | null>(null);
 
@@ -94,24 +95,32 @@
 		}
 	}
 
-	/** Loads what the URL asks for. A failure re-checks MariaDB: it may have stopped. */
+	/** Loads what the URL asks for. Only the newest request's answer is used,
+	 *  so a slow answer for another table or page can't land on this one.
+	 *  A failure re-checks MariaDB: it may have stopped. */
 	async function load() {
-		if (status?.state !== 'on') return;
+		const id = requests.next();
+		if (!on) return;
+		const [d, t, query] = [db, table, { page: pageNo, sort, search: applied }];
 		loading = true;
 		loadError = null;
 		try {
-			if (db && table) {
-				rows = await dbRows(db, table, { page: pageNo, sort, search: applied });
-			} else if (db) {
-				tables = await dbTables(db);
+			if (d && t) {
+				const page = await dbRows(d, t, query);
+				if (requests.isLatest(id)) rows = { ...page, db: d, table: t };
+			} else if (d) {
+				const list = await dbTables(d);
+				if (requests.isLatest(id)) tables = list;
 			} else {
-				dbs = await dbDatabases();
+				const list = await dbDatabases();
+				if (requests.isLatest(id)) dbs = list;
 			}
 		} catch (e) {
+			if (!requests.isLatest(id)) return;
 			loadError = errorMessage(e);
 			await loadStatus();
 		} finally {
-			loading = false;
+			if (requests.isLatest(id)) loading = false;
 		}
 	}
 
@@ -133,7 +142,7 @@
 
 	$effect(() => {
 		// Reload when the place, page, sort, search or MariaDB's state changes.
-		void [db, table, pageNo, sort, applied, status?.state];
+		void [db, table, pageNo, sort, applied, on];
 		void load();
 	});
 
@@ -165,8 +174,18 @@
 		}
 	}
 
+	/** Writes one cell from the grid; returns the error, or null once saved and reloaded. */
+	async function saveCell(e: CellEdit, value: string | null): Promise<string | null> {
+		try {
+			await dbUpdate(e.ref.db, e.ref.table, e.ref.key, e.column, value);
+		} catch (err) {
+			return errorMessage(err);
+		}
+		await load();
+		return null;
+	}
+
 	function closeModals() {
-		edit = null;
 		adding = false;
 		deleting = null;
 		writeError = null;
@@ -344,16 +363,15 @@
 					</EmptyState>
 				{:else}
 					<RowsGrid
+						db={rows.db}
+						table={rows.table}
 						page={rows}
 						{sort}
 						onsort={onSort}
-						onedit={(r, c) => {
-							writeError = null;
-							edit = { row: r, column: rows!.info.columns[c]!, cell: rows!.rows[r]![c]! };
-						}}
+						onsave={saveCell}
 						ondelete={(r) => {
 							writeError = null;
-							deleting = r;
+							deleting = rowRef(rows!.db, rows!.table, rows!.info, rows!.rows[r]!);
 						}}
 					/>
 				{/if}
@@ -362,46 +380,33 @@
 	{/if}
 </div>
 
-{#if rows && db && table}
-	<CellModal
-		edit={edit ? { column: edit.column, cell: edit.cell } : null}
-		{saving}
-		error={writeError}
-		onclose={closeModals}
-		onsave={(value) => {
-			const e = edit!;
-			const key = keyOf(rows!.info, rows!.rows[e.row]!);
-			void write(() => dbUpdate(db!, table!, key, e.column.name, value), closeModals);
-		}}
-	/>
+{#if rows}
+	{@const at = rows}
 	<AddRowModal
 		open={adding}
-		{table}
-		columns={rows.info.columns}
+		table={at.table}
+		columns={at.info.columns}
 		{saving}
 		error={writeError}
 		onclose={closeModals}
-		onsave={(values) => void write(() => dbInsert(db!, table!, values), closeModals)}
+		onsave={(values) => void write(() => dbInsert(at.db, at.table, values), closeModals)}
 	/>
-	<Modal open={deleting !== null} title="Delete this row from {table}?" onclose={closeModals}>
-		<p>
-			{deleting !== null && rows.rows[deleting] ? `The row with ${keyText(rows.info, rows.rows[deleting]!)} goes away. ` : ''}This
-			can't be undone.
-		</p>
-		{#if writeError}<Alert tone="danger" title="Not deleted">{writeError}</Alert>{/if}
-		{#snippet footer()}
-			<Button variant="ghost" onclick={closeModals}>Cancel</Button>
-			<Button
-				variant="danger"
-				loading={saving}
-				onclick={() => {
-					const key = keyOf(rows!.info, rows!.rows[deleting!]!);
-					void write(() => dbDelete(db!, table!, key), closeModals);
-				}}>Delete</Button
-			>
-		{/snippet}
-	</Modal>
 {/if}
+<Modal open={deleting !== null} title="Delete this row from {deleting?.table ?? ''}?" onclose={closeModals}>
+	<p>{deleting ? `The row with ${deleting.text} goes away. ` : ''}This can't be undone.</p>
+	{#if writeError}<Alert tone="danger" title="Not deleted">{writeError}</Alert>{/if}
+	{#snippet footer()}
+		<Button variant="ghost" onclick={closeModals}>Cancel</Button>
+		<Button
+			variant="danger"
+			loading={saving}
+			onclick={() => {
+				const d = deleting!;
+				void write(() => dbDelete(d.db, d.table, d.key), closeModals);
+			}}>Delete</Button
+		>
+	{/snippet}
+</Modal>
 
 <style>
 	.databases {

@@ -52,7 +52,7 @@ pub async fn open_terminal(app: AppHandle, name: String) -> Result<(), String> {
             .envs(terminal_env(&dirs, &php, &base));
         crate::open::detached(&mut cmd, true)
             .spawn()
-            .map(|_| ())
+            .map(|c| crate::usage::opened_for_owner(c.id()))
             .map_err(|e| format!("cannot open a terminal: {e}"))
     })
     .await
@@ -77,7 +77,7 @@ pub async fn open_in_phpstorm(app: AppHandle, name: String) -> Result<(), String
         cmd.arg(&folder);
         crate::open::detached(&mut cmd, false)
             .spawn()
-            .map(|_| ())
+            .map(|c| crate::usage::opened_for_owner(c.id()))
             .map_err(|e| format!("cannot open PhpStorm: {e}"))
     })
     .await

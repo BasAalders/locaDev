@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { Column, TableInfo } from '../../src/lib/api';
-import { cellText, editable, insertValues, keyOf, keyText, nextSort, rangeText } from '../../src/lib/databases';
+import type { Cell, Column, TableInfo } from '../../src/lib/api';
+import {
+	cellText,
+	editable,
+	editKey,
+	editResult,
+	insertValues,
+	keyOf,
+	keyText,
+	latest,
+	nextSort,
+	rangeText,
+	rowRef,
+	startEdit
+} from '../../src/lib/databases';
 
 function col(name: string, extra: Partial<Column> = {}): Column {
 	return {
@@ -93,5 +106,67 @@ describe('databases', () => {
 			['bio', '']
 		]);
 		expect(insertValues({})).toEqual([]);
+	});
+});
+
+describe('editing in place', () => {
+	const info: TableInfo = {
+		columns: [col('note', { nullable: true }), col('role_id'), col('user_id')],
+		primary_key: ['user_id', 'role_id'],
+		is_view: false
+	};
+	const row: Cell[] = [{ kind: 'null' }, { kind: 'text', value: '7' }, { kind: 'text', value: '3' }];
+
+	it('rowRef takes the place and the key, as named pairs, when the row is picked', () => {
+		expect(rowRef('shop', 'role_user', info, row)).toEqual({
+			db: 'shop',
+			table: 'role_user',
+			key: [
+				['user_id', '3'],
+				['role_id', '7']
+			],
+			text: 'user_id 3, role_id 7'
+		});
+	});
+
+	it('startEdit remembers the row, the column and the starting value', () => {
+		const e = startEdit('shop', 'role_user', info, row, 0);
+		expect(e.ref.key).toEqual([
+			['user_id', '3'],
+			['role_id', '7']
+		]);
+		expect(e).toMatchObject({ column: 'note', nullable: true, text: '', wasNull: true });
+		const t = startEdit('shop', 'role_user', info, [{ kind: 'text', value: 'hi' }, row[1]!, row[2]!], 0);
+		expect(t).toMatchObject({ text: 'hi', wasNull: false });
+	});
+
+	it('editResult saves only a change', () => {
+		const e = startEdit('shop', 'role_user', info, [{ kind: 'text', value: 'hi' }, row[1]!, row[2]!], 0);
+		expect(editResult(e, 'hi', false)).toBeNull();
+		expect(editResult(e, 'hello', false)).toEqual({ value: 'hello' });
+		expect(editResult(e, '', false)).toEqual({ value: '' });
+		const n = startEdit('shop', 'role_user', info, row, 0);
+		// An empty box on a NULL cell is still NULL, unless the owner typed in it.
+		expect(editResult(n, '', false)).toBeNull();
+		expect(editResult(n, '', true)).toEqual({ value: '' });
+		expect(editResult(n, 'x', true)).toEqual({ value: 'x' });
+	});
+
+	it('editKey: Enter saves, Shift+Enter is a new line, Escape cancels', () => {
+		expect(editKey({ key: 'Enter', shiftKey: false, isComposing: false })).toBe('save');
+		expect(editKey({ key: 'Enter', shiftKey: true, isComposing: false })).toBeNull();
+		expect(editKey({ key: 'Enter', shiftKey: false, isComposing: true })).toBeNull();
+		expect(editKey({ key: 'Escape', shiftKey: false, isComposing: false })).toBe('cancel');
+		expect(editKey({ key: 'a', shiftKey: false, isComposing: false })).toBeNull();
+	});
+});
+
+describe('latest', () => {
+	it('an older answer is ignored once a newer request has started', () => {
+		const l = latest();
+		const first = l.next();
+		const second = l.next();
+		expect(l.isLatest(first)).toBe(false);
+		expect(l.isLatest(second)).toBe(true);
 	});
 });
