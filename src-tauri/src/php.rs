@@ -509,6 +509,14 @@ pub fn refresh_shims(app: &AppHandle) {
     }
 }
 
+/// Older installs have a php.ini without a CA bundle, so HTTPS from PHP
+/// fails. Runs at start, before PHP does, so PHP reads the fixed file.
+pub fn refresh_ca(app: &AppHandle, dirs: &DataDirs) {
+    if let Err(e) = locadev_core::cabundle::refresh(dirs, &installed_php(dirs)) {
+        crate::warn(app, format!("PHP's CA bundle could not be updated: {e:#}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

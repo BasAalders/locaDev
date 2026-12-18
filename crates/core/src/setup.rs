@@ -228,7 +228,8 @@ pub fn write_composer_bat(dirs: &DataDirs) -> std::io::Result<()> {
     )
 }
 
-/// `php.ini` next to `php-cgi`, enabling the extensions that ship with it.
+/// `php.ini` next to `php-cgi`, enabling the extensions that ship with it
+/// and pointing curl and openssl at the CA bundle.
 pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
     let dir = dirs.php(minor);
     let ext = dir.join("ext");
@@ -239,7 +240,9 @@ pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
                 .collect()
         })
         .unwrap_or_default();
-    std::fs::write(dir.join("php.ini"), php_ini(&ext, &available))?;
+    let bundle = crate::cabundle::write_bundle(dirs)?;
+    let ini = crate::cabundle::ini_with_ca(&php_ini(&ext, &available), &bundle);
+    std::fs::write(dir.join("php.ini"), ini)?;
     Ok(())
 }
 
@@ -558,6 +561,8 @@ mod tests {
         let ini = std::fs::read_to_string(d.php("8.4").join("php.ini")).unwrap();
         assert!(ini.contains("extension=curl") && ini.contains("extension=mbstring"));
         assert!(!ini.contains("extension=gd"));
+        assert!(ini.contains("curl.cainfo = ") && ini.contains("openssl.cafile = "));
+        assert!(crate::cabundle::bundle_path(&d).is_file());
     }
 
     #[test]

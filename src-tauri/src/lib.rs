@@ -119,6 +119,7 @@ pub fn run() {
             {
                 std::thread::spawn(move || update::remove_old_exes(&dir));
             }
+            php::refresh_ca(app.handle(), &dirs);
             {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || php::refresh_shims(&handle));

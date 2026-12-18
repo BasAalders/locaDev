@@ -23,6 +23,9 @@ pub fn ensure_ca(dirs: &DataDirs) -> Result<(), String> {
     std::fs::create_dir_all(&ca).map_err(|e| e.to_string())?;
     run_capture(&mkcert_exe(dirs), &["-install".into()], &[("CAROOT", &ca)])
         .map_err(|e| format!("the local certificate authority could not be set up: {e}"))?;
+    // PHP's CA bundle now also holds the local CA (other `.bas` sites).
+    locadev_core::cabundle::write_bundle(dirs)
+        .map_err(|e| format!("could not write PHP's CA bundle: {e:#}"))?;
     // Setup counts as done only once Windows trusts the CA (`Part::Ca`).
     std::fs::write(locadev_core::setup::ca_marker(dirs), "").map_err(|e| e.to_string())
 }

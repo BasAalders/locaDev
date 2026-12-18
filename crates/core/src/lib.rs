@@ -1,6 +1,7 @@
 //! OS-neutral logic for locaDev: everything here is tested on any platform.
 //! Windows-only code lives in `src-tauri/src/sys`.
 
+pub mod cabundle;
 pub mod config;
 pub mod control;
 pub mod db;

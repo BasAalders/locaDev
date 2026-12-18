@@ -64,7 +64,7 @@ fn commented_key_value(line: &str) -> Option<(String, String)> {
     key_value(rest.trim_start_matches(';'))
 }
 
-fn last_value(ini: &str, key: &str) -> String {
+pub fn last_value(ini: &str, key: &str) -> String {
     lines(ini)
         .iter()
         .rev()
