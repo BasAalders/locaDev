@@ -9,6 +9,7 @@ pub mod hosts_helper;
 mod install;
 mod newsite;
 mod open;
+mod php;
 mod setup;
 mod share;
 mod shortcuts;
@@ -107,6 +108,7 @@ pub fn run() {
             }
             start_control_server(app.handle().clone(), sites);
             app.manage(update::UpdateState::default());
+            app.manage(php::PhpState::default());
             app.manage(usage::UsageState::default());
             usage::start_sampler(app.handle().clone());
             if let Some(dir) = std::env::current_exe()
@@ -188,6 +190,17 @@ pub fn run() {
             newsite::new_site_delete_folder,
             newsite::new_site_add_anyway,
             newsite::new_site_dismiss,
+            php::php_overview,
+            php::php_install,
+            php::php_update,
+            php::php_remove,
+            php::php_set_default,
+            php::set_site_php,
+            php::php_ini,
+            php::php_ini_set,
+            php::php_extension_set,
+            php::php_ini_edit,
+            php::php_restart,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.

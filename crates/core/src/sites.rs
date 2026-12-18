@@ -35,6 +35,11 @@ pub trait Effects {
     fn nginx_reload(&mut self) -> Result<(), String>;
     fn start_pool(&mut self, php: &str) -> Result<(), String>;
     fn stop_pool(&mut self, php: &str) -> Result<(), String>;
+    /// Stops and starts a running pool, so it reads its `php.ini` again.
+    fn restart_pool(&mut self, php: &str) -> Result<(), String> {
+        self.stop_pool(php)?;
+        self.start_pool(php)
+    }
     /// Starts MariaDB or Meilisearch (`Ok` if it already runs).
     fn start_service(&mut self, s: Service) -> Result<(), String>;
     fn stop_service(&mut self, s: Service) -> Result<(), String>;
@@ -471,6 +476,18 @@ impl<E: Effects> Sites<E> {
             .collect();
         v.sort();
         v
+    }
+
+    /// Restarts PHP `minor`'s pool when an on site uses it, so a changed
+    /// `php.ini` takes effect. Returns whether it ran.
+    pub fn restart_pool(&mut self, minor: &str) -> Result<bool, SiteError> {
+        if self.on_sites_using(minor).is_empty() {
+            return Ok(false);
+        }
+        self.effects
+            .restart_pool(minor)
+            .map_err(|e| SiteError::Other(format!("PHP {minor} did not start again: {e}")))?;
+        Ok(true)
     }
 
     /// Gives a site another installed PHP version; an on site restarts on it.
@@ -1095,6 +1112,21 @@ mod tests {
         t.sites.effects.calls.clear();
         t.sites.set_php("shop", "8.3", &installed()).unwrap();
         assert!(t.sites.effects.calls.is_empty());
+    }
+
+    #[test]
+    fn restart_pool_only_when_a_site_uses_it() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        assert!(!t.sites.restart_pool("8.4").unwrap());
+        assert!(t.sites.effects.calls.is_empty());
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        assert!(t.sites.restart_pool("8.4").unwrap());
+        assert_eq!(t.sites.effects.calls, ["stop 8.4", "start 8.4"]);
+        assert!(!t.sites.restart_pool("8.3").unwrap());
     }
 
     #[test]

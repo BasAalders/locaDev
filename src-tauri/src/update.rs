@@ -138,6 +138,20 @@ const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Like `output`, but stops the command when it takes longer than `limit`.
 fn output_within(c: &Cmd, limit: std::time::Duration) -> Result<String, String> {
+    let out = capture_within(c, limit)?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Runs a short command (no window) and returns all it printed and its
+/// exit status; stops it when it takes longer than `limit`.
+pub(crate) fn capture_within(
+    c: &Cmd,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
     let mut child = command(c, false)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -160,12 +174,7 @@ fn output_within(c: &Cmd, limit: std::time::Duration) -> Result<String, String> 
             Err(e) => return Err(e.to_string()),
         }
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    child.wait_with_output().map_err(|e| e.to_string())
 }
 
 fn run_ok(c: &Cmd) -> bool {

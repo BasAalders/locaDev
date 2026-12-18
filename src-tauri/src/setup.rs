@@ -13,7 +13,7 @@ use serde::Serialize;
 use std::io::Read;
 use tauri::{AppHandle, Emitter, Manager};
 
-const PHP_RELEASES: &str = "https://windows.php.net/downloads/releases/releases.json";
+pub(crate) const PHP_RELEASES: &str = "https://windows.php.net/downloads/releases/releases.json";
 
 #[derive(Serialize, Clone)]
 pub struct Progress {
@@ -54,14 +54,19 @@ pub fn busy_ports() -> Vec<PortInUse> {
         .collect()
 }
 
-fn client() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent("locaDev")
         .build()
         .map_err(|e| e.to_string())
 }
 
-fn download(app: &AppHandle, url: &str, mut p: Progress) -> Result<Vec<u8>, String> {
+pub(crate) fn download(
+    app: &AppHandle,
+    url: &str,
+    mut p: Progress,
+    event: &str,
+) -> Result<Vec<u8>, String> {
     let mut resp = client()?
         .get(url)
         .send()
@@ -79,7 +84,7 @@ fn download(app: &AppHandle, url: &str, mut p: Progress) -> Result<Vec<u8>, Stri
         }
         out.extend_from_slice(&buf[..n]);
         p.bytes = out.len() as u64;
-        let _ = app.emit("setup-progress", p.clone());
+        let _ = app.emit(event, p.clone());
     }
     Ok(out)
 }
@@ -128,7 +133,7 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
     };
     for (name, spec, minor) in &downloads {
         let _ = app.emit("setup-progress", step(name, done));
-        let bytes = download(app, &spec.url, step(name, done))?;
+        let bytes = download(app, &spec.url, step(name, done), "setup-progress")?;
         install_tool(dirs, spec, minor.as_deref(), &bytes).map_err(|e| format!("{e:#}"))?;
         done += 1;
     }
