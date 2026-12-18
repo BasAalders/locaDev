@@ -19,6 +19,7 @@ pub mod newsite;
 pub mod nginx;
 pub mod paths;
 pub mod php;
+pub mod phpini;
 pub mod plan;
 pub mod ports;
 pub mod project;
