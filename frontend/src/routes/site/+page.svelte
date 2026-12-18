@@ -32,6 +32,7 @@
 	} from '$lib/api';
 	import { appendCapped, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
+	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import { withoutShareParam } from '$lib/sites/share';
 	import { update } from '$lib/update';
@@ -289,6 +290,8 @@
 				{/each}
 			</div>
 		</div>
+
+		<EnvSwitchCard site={d} onchange={() => void load()} />
 
 		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
 

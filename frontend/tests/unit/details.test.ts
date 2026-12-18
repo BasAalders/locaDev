@@ -21,6 +21,7 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		missing_node_modules: false,
 		install: null,
 		share: null,
+		env_switch: { env_found: true, on: false, changes: [], config_cached: false },
 		...over
 	};
 }

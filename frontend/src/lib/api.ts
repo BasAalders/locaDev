@@ -62,6 +62,23 @@ export interface SiteDetails {
 	missing_node_modules: boolean;
 	install: InstallView | null;
 	share: ShareView | null;
+	/** The .env switch (design §6.12). */
+	env_switch: EnvSwitch;
+}
+
+/** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */
+export interface EnvChange {
+	key: string;
+	from: string | null;
+	to: string;
+}
+
+export interface EnvSwitch {
+	env_found: boolean;
+	on: boolean;
+	changes: EnvChange[];
+	/** bootstrap/cache/config.php exists: Laravel ignores .env until config:clear. */
+	config_cached: boolean;
 }
 
 export interface OutputChunk {
@@ -119,6 +136,8 @@ export type Inside = { isProject: boolean; projects: Inner[] };
 export const lookInside = (path: string) => invoke<Inside>('look_inside', { path });
 export const removeSite = (name: string) => invoke<void>('remove_site', { name });
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
+/** Returns the keys Restore left because the owner changed them. */
+export const setEnvSwitch = (name: string, on: boolean) => invoke<string[]>('set_env_switch', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });
 export const openTerminal = (name: string) => invoke<void>('open_terminal', { name });
