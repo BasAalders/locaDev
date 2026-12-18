@@ -99,6 +99,8 @@ Per site: on/off switch, `https://<name>.bas` link, folder, PHP version, service
 
 Header buttons: **Add folder** (primary, always visible; dropping a folder on the window also works) and **New Laravel site**.
 
+Adding a folder that is not a project but holds projects asks whether to add those projects (one prompt) or the folder itself (see `2026-12-18-add-projects-inside-design.md`).
+
 Empty state: "No sites yet" with the same two buttons.
 
 ### 5.3 "This site is off" page
