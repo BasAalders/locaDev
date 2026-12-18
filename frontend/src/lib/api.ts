@@ -262,3 +262,65 @@ export interface DashboardView {
 }
 
 export const dashboard = () => invoke<DashboardView>('dashboard');
+
+// Databases (src-tauri/src/databases.rs, crates/core/src/dbclient.rs).
+export interface DbStatus {
+	/** missing: MariaDB was never set up. */
+	state: 'on' | 'off' | 'missing';
+	/** This page started MariaDB and keeps it running. */
+	held: boolean;
+}
+
+export type Cell = { kind: 'null' } | { kind: 'text'; value: string } | { kind: 'binary'; value: number };
+
+export interface Column {
+	name: string;
+	column_type: string;
+	nullable: boolean;
+	binary: boolean;
+	auto_increment: boolean;
+	has_default: boolean;
+}
+
+export interface TableInfo {
+	columns: Column[];
+	primary_key: string[];
+	is_view: boolean;
+}
+
+export interface TableSummary {
+	name: string;
+	/** MariaDB's estimate; null for views. */
+	rows: number | null;
+	is_view: boolean;
+}
+
+export type SortDir = 'Asc' | 'Desc';
+
+export interface RowsQuery {
+	/** Starts at 0. */
+	page: number;
+	sort: [string, SortDir] | null;
+	search: string;
+}
+
+export interface RowsPage {
+	info: TableInfo;
+	/** Why rows can't be changed here, or null. */
+	read_only: string | null;
+	rows: Cell[][];
+	total: number;
+	page: number;
+}
+
+export const dbStatus = () => invoke<DbStatus>('db_status');
+export const dbStart = () => invoke<void>('db_start');
+export const dbLeave = () => invoke<void>('db_leave');
+export const dbDatabases = () => invoke<string[]>('db_databases');
+export const dbTables = (db: string) => invoke<TableSummary[]>('db_tables', { db });
+export const dbRows = (db: string, table: string, query: RowsQuery) => invoke<RowsPage>('db_rows', { db, table, query });
+export const dbUpdate = (db: string, table: string, key: string[], column: string, value: string | null) =>
+	invoke<void>('db_update', { db, table, key, column, value });
+export const dbInsert = (db: string, table: string, values: [string, string | null][]) =>
+	invoke<void>('db_insert', { db, table, values });
+export const dbDelete = (db: string, table: string, key: string[]) => invoke<void>('db_delete', { db, table, key });
