@@ -1,3 +1,5 @@
+import Database from '@lucide/svelte/icons/database';
+import Gauge from '@lucide/svelte/icons/gauge';
 import Globe from '@lucide/svelte/icons/globe';
 import Mail from '@lucide/svelte/icons/mail';
 import Settings from '@lucide/svelte/icons/settings';
@@ -10,7 +12,9 @@ export interface NavItem {
 }
 
 export const NAV: readonly NavItem[] = [
+	{ label: 'Dashboard', href: '/dashboard', icon: Gauge },
 	{ label: 'Sites', href: '/', icon: Globe },
+	{ label: 'Databases', href: '/databases', icon: Database },
 	{ label: 'Mail', href: '/mail', icon: Mail },
 	{ label: 'Settings', href: '/settings', icon: Settings }
 ];

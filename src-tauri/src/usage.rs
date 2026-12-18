@@ -160,6 +160,14 @@ pub fn dashboard(state: tauri::State<'_, UsageState>) -> DashboardView {
     view_of(&state.0.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
+/// What each tick reads: CPU and memory of every process, not of its threads.
+fn refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .with_cpu()
+        .with_memory()
+        .without_tasks()
+}
+
 fn read_procs(sys: &System) -> Vec<ProcSample> {
     sys.processes()
         .iter()
@@ -193,7 +201,7 @@ pub fn start_sampler(app: tauri::AppHandle) {
                 return;
             }
         };
-        let kind = ProcessRefreshKind::nothing().with_cpu().with_memory();
+        let kind = refresh_kind();
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
         let own = std::process::id();
         let mut roots = Roots::default();
@@ -256,15 +264,30 @@ mod tests {
     #[test]
     fn reading_the_process_list_finds_this_process() {
         let mut sys = System::new().unwrap();
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
-        );
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind());
         let me = std::process::id();
         let procs = read_procs(&sys);
         let mine = procs.iter().find(|p| p.pid == me).unwrap();
         assert!(mine.mem > 0 && mine.start > 0 && mine.parent.is_some());
+    }
+
+    #[test]
+    fn threads_are_not_counted_as_processes() {
+        // On Linux the process list can hold every thread too, each with the
+        // whole process's memory: a 185 MB app then read as 14 GB.
+        // (Kernel threads are listed as processes of their own; they use no RAM.)
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || rx.recv());
+        let mut sys = System::new().unwrap();
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind());
+        let threads = sys
+            .processes()
+            .values()
+            .filter(|p| p.thread_kind() == Some(sysinfo::ThreadKind::Userland))
+            .count();
+        tx.send(()).unwrap();
+        let _ = t.join();
+        assert_eq!(threads, 0);
     }
 
     #[test]

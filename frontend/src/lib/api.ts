@@ -233,3 +233,32 @@ export interface UpdateStatus {
 export const updateStatus = () => invoke<UpdateStatus>('update_status');
 export const checkUpdate = () => invoke<UpdateStatus>('check_update');
 export const installUpdate = () => invoke<void>('install_update');
+
+// Dashboard (src-tauri/src/usage.rs).
+export interface Usage {
+	/** Percent of the whole PC. */
+	cpu: number;
+	/** Bytes (working set). */
+	mem: number;
+}
+
+export interface UsageRow {
+	key: string;
+	label: string;
+	kind: 'app' | 'server' | 'service' | 'site';
+	cpu: number;
+	mem: number;
+	/** Services only: the on sites that use it (names without .bas). */
+	used_by: string[];
+}
+
+export interface DashboardView {
+	/** Unix seconds, one per sample (every 5 s, the last 15 minutes). */
+	ts: number[];
+	cpu: number[];
+	mem_mb: number[];
+	total: Usage;
+	rows: UsageRow[];
+}
+
+export const dashboard = () => invoke<DashboardView>('dashboard');

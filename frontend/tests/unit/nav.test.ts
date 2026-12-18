@@ -11,9 +11,12 @@ describe('nav', () => {
 		expect(isCurrent('/settings', '/settingsx')).toBe(false);
 		expect(pageTitle('/settings')).toBe('Settings');
 	});
-	it('Mail sits between Sites and Settings; site details count as Sites', async () => {
+	it('the nav follows the spec order; site details count as Sites', async () => {
 		const { NAV } = await import('../../src/lib/nav');
-		expect(NAV.map((n) => n.label)).toEqual(['Sites', 'Mail', 'Settings']);
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'Settings']);
+		expect(pageTitle('/databases')).toBe('Databases');
+		expect(pageTitle('/dashboard')).toBe('Dashboard');
+		expect(isCurrent('/', '/dashboard')).toBe(false);
 		expect(pageTitle('/site')).toBe('Sites');
 		expect(isCurrent('/', '/site')).toBe(true);
 		expect(isCurrent('/', '/sites-x')).toBe(false);
