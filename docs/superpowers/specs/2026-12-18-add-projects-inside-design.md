@@ -65,5 +65,6 @@ its projects as sites.
 ## Left to the builder
 
 Dialog layout within the family-ui look; sorting (by name); empty, loading and
-error states of the dialog (error: show the message and fall back to adding the
-folder itself only if the owner clicks it).
+error states of the dialog. If the folder can't be looked into, it is added as
+one site straight away, as before this change (the owner already clicked Add
+folder; adding reports its own problem if there is one) *(builder's call)*.
