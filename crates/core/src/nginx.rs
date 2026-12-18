@@ -20,11 +20,11 @@ const SITE_OFF: &str = include_str!("../templates/site-off.conf");
 const OFF_PAGE: &str = include_str!("../templates/off.html");
 
 /// A path for nginx: forward slashes, double-quoted.
-fn q(p: &Path) -> String {
+pub(crate) fn q(p: &Path) -> String {
     format!("\"{}\"", p.to_string_lossy().replace('\\', "/"))
 }
 
-fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     let mut out = template.to_string();
     for (k, v) in vars {
         out = out.replace(&format!("{{{{{k}}}}}"), v);
