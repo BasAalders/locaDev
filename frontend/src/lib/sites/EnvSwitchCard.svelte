@@ -26,7 +26,7 @@
 			if (note) toast('info', '.env put back, except what you changed', note);
 			else toast('ok', on ? ".env now uses locaDev's services" : '.env put back as it was');
 		} catch (e) {
-			toast('bad', on ? '.env was not changed' : '.env was not put back', errorMessage(e));
+			toast('bad', on ? "Switching on didn't finish" : "Switching off didn't finish", errorMessage(e));
 		}
 		working = false;
 		onchange();

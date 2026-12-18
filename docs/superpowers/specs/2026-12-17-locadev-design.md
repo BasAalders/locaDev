@@ -288,6 +288,9 @@ This is a change the owner asks for with a switch, so it doesn't break the anti-
 - The key's line that counts (the last `KEY=…` or `export KEY=…`, as Laravel reads the file; comments are skipped) is replaced by `KEY=value`; a missing key is added at the end. Line endings are kept.
 - **The kept values live in the data folder**, `env-backups\<site>.json`, never in the project, so they can't end up in git *(my call)*. It holds, per changed key, the original line (or "was missing") and the value written, plus the whole original file and the file as locaDev wrote it. The switch reads as on while that file exists for the site's folder.
 - The kept file is written first; if `.env` can't be written, it is deleted again.
+- The new `.env` is written to a temp file in `storage\logs` (Laravel's `.gitignore` ignores it; next to `.env` if there is no such folder), then renamed over `.env`, so a crash never leaves half a file *(my call)*.
+- Refused, changing nothing: a `.env` that isn't UTF-8 text, a `.env` that is a link to another file, and a `.env` with nothing to change.
+- A kept file left under the site's name for another folder is moved aside (`<site>.old-<n>.json`), never overwritten *(my call)*.
 - If the site is on, it is turned off and on again so its processes and services pick up the change (a share ends) *(my call)*.
 - If Laravel's config is cached (`bootstrap\cache\config.php` exists), the card says so: `.env` changes don't apply until `php artisan config:clear` *(my call: locaDev doesn't run it)*.
 
@@ -296,7 +299,7 @@ This is a change the owner asks for with a switch, so it doesn't break the anti-
 - Otherwise each changed key goes back on its own: if its line still has the value locaDev wrote, the original line comes back (or the line is removed if locaDev added it). If the owner changed or removed it, it is left as it is and Restore says which keys it left.
 - If `.env` is gone, the original file is written back.
 - Then the kept file is deleted, and the site restarts if it is on.
-- **Removing a site** restores its `.env` first *(my call)*, so a forgotten project isn't left pointed at locaDev.
+- **Removing a site** restores its `.env` *(my call)*, so a forgotten project isn't left pointed at locaDev. If its `.env` can't be put back, the site isn't removed and the owner is told why.
 
 Not in scope: Redis, switching sqlite to MySQL, `VITE_*`/`SESSION_DOMAIN` keys, running `config:clear`.
 

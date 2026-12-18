@@ -212,7 +212,19 @@ pub fn restore(text: &str, b: &Backup) -> (String, Vec<String>) {
         }
     }
     left.reverse();
-    (segs.concat(), left)
+    let mut out = segs.concat();
+    // locaDev gave the last line an ending to append after it; it goes again
+    // once nothing follows that line any more.
+    if !b.original.is_empty() && !b.original.ends_with('\n') {
+        let last = b.original.rsplit('\n').next().unwrap_or("");
+        for end in ["\r\n", "\n"] {
+            if out.ends_with(&format!("{last}{end}")) {
+                out.truncate(out.len() - end.len());
+                break;
+            }
+        }
+    }
+    (out, left)
 }
 
 /// `env-backups\<site>.json`.
@@ -242,16 +254,66 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Writes next to `path`, then renames over it, so a crash never leaves
-/// half a file.
-fn write_replacing(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".locadev-tmp");
-    let tmp = PathBuf::from(tmp);
+/// Where the temp copy of a project's `.env` is written: `storage/logs`,
+/// which Laravel's own `.gitignore` ignores, so a copy left by a crash can't
+/// end up in git; else next to the `.env`.
+fn temp_dir_for(project: &Path) -> PathBuf {
+    let logs = project.join("storage").join("logs");
+    if logs.is_dir() {
+        logs
+    } else {
+        project.to_path_buf()
+    }
+}
+
+/// Writes a temp file in `tmp_dir` (same folder tree, so the same drive),
+/// then renames it over `path`, so a crash never leaves half a file.
+fn write_replacing(path: &Path, tmp_dir: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = tmp_dir.join(format!("{name}.locadev-tmp"));
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// A `.env` that is a link is left alone: replacing it would cut the link.
+fn refuse_link(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err("the .env file is a link to another file, so locaDev leaves it alone".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Can `switch_off` put the `.env` back? Remove asks first, so a site is
+/// never forgotten with its `.env` still pointed at locaDev.
+pub fn check_restore(dirs: &DataDirs, site: &Site) -> Result<(), String> {
+    if load(dirs, site).is_none() {
+        return Ok(());
+    }
+    read_text(&env_file(site)).map(|_| ())
+}
+
+/// A kept file for another folder under this site's name (the site was
+/// removed and its `.env` could not be put back) is moved aside, never
+/// overwritten: it may hold the only copy of that folder's old values.
+fn move_aside_stale(dirs: &DataDirs, name: &str) -> Result<(), String> {
+    let file = backup_file(dirs, name);
+    if !file.exists() {
+        return Ok(());
+    }
+    let mut n = 1;
+    let aside = loop {
+        let a = dirs.env_backups().join(format!("{name}.old-{n}.json"));
+        if !a.exists() {
+            break a;
+        }
+        n += 1;
+    };
+    std::fs::rename(&file, &aside)
+        .map_err(|e| format!("old kept values for another folder could not be moved aside: {e}"))
 }
 
 pub fn is_on(dirs: &DataDirs, site: &Site) -> bool {
@@ -293,8 +355,15 @@ pub fn switch_on(dirs: &DataDirs, site: &Site) -> Result<(), String> {
         return Ok(());
     }
     let path = env_file(site);
+    refuse_link(&path)?;
     let original = read_text(&path)?.ok_or("this project has no .env file")?;
     let changes = plan(&original, &site.name);
+    if changes.is_empty() {
+        return Err(
+            "nothing in this .env needs changing: it already uses locaDev's services".into(),
+        );
+    }
+    move_aside_stale(dirs, &site.name)?;
     let (written, kept) = apply(&original, &changes);
     let backup = Backup {
         env_path: path.clone(),
@@ -307,11 +376,12 @@ pub fn switch_on(dirs: &DataDirs, site: &Site) -> Result<(), String> {
         .and_then(|_| {
             write_replacing(
                 &file,
+                &dirs.env_backups(),
                 &serde_json::to_string_pretty(&backup).expect("a backup serializes"),
             )
         })
         .map_err(|e| format!("the old values could not be kept: {e}"))?;
-    if let Err(e) = write_replacing(&path, &written) {
+    if let Err(e) = write_replacing(&path, &temp_dir_for(&site.path), &written) {
         let _ = std::fs::remove_file(&file);
         return Err(format!("the .env file could not be written: {e}"));
     }
@@ -329,7 +399,7 @@ pub fn switch_off(dirs: &DataDirs, site: &Site) -> Result<Vec<String>, String> {
         Some(now) => restore(&now, &b),
         None => (b.original.clone(), Vec::new()),
     };
-    write_replacing(&path, &text)
+    write_replacing(&path, &temp_dir_for(&site.path), &text)
         .map_err(|e| format!("the .env file could not be written: {e}"))?;
     let _ = std::fs::remove_file(backup_file(dirs, &site.name));
     Ok(left)
@@ -603,6 +673,82 @@ mod tests {
         };
         assert!(!is_on(&dirs, &moved));
         assert_eq!(switch_off(&dirs, &moved).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn nothing_to_change_does_not_turn_the_switch_on() {
+        let (_t, dirs, s) = files();
+        std::fs::write(s.path.join(".env"), "APP_URL=https://shop.bas\n").unwrap();
+        assert!(switch_on(&dirs, &s).unwrap_err().contains("nothing"));
+        assert!(!is_on(&dirs, &s));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_env_is_left_alone() {
+        let (t, dirs, s) = files();
+        std::fs::write(t.path().join("shared.env"), "X=1\n").unwrap();
+        std::os::unix::fs::symlink(t.path().join("shared.env"), s.path.join(".env")).unwrap();
+        assert!(switch_on(&dirs, &s).unwrap_err().contains("link"));
+        assert!(
+            std::fs::symlink_metadata(s.path.join(".env"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!backup_file(&dirs, "shop").exists());
+    }
+
+    #[test]
+    fn the_temp_file_goes_where_laravel_ignores_it() {
+        let (_t, _dirs, s) = files();
+        std::fs::create_dir_all(s.path.join("storage/logs")).unwrap();
+        assert_eq!(temp_dir_for(&s.path), s.path.join("storage/logs"));
+        let (_t, _dirs, s) = files();
+        assert_eq!(temp_dir_for(&s.path), s.path);
+    }
+
+    #[test]
+    fn a_kept_file_for_an_old_folder_is_moved_aside_not_overwritten() {
+        let (t, dirs, s) = files();
+        std::fs::write(s.path.join(".env"), "X=1\n").unwrap();
+        switch_on(&dirs, &s).unwrap();
+        let other = Site {
+            path: t.path().join("other"),
+            ..s.clone()
+        };
+        std::fs::create_dir_all(&other.path).unwrap();
+        std::fs::write(other.path.join(".env"), "Y=2\n").unwrap();
+        switch_on(&dirs, &other).unwrap();
+        let kept: Vec<String> = std::fs::read_dir(dirs.env_backups())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().any(|k| k.contains("X=1")));
+        assert!(is_on(&dirs, &other));
+    }
+
+    #[test]
+    fn check_restore_refuses_what_switch_off_could_not_do() {
+        let (_t, dirs, s) = files();
+        std::fs::write(s.path.join(".env"), "X=1\n").unwrap();
+        assert!(check_restore(&dirs, &s).is_ok());
+        switch_on(&dirs, &s).unwrap();
+        assert!(check_restore(&dirs, &s).is_ok());
+        std::fs::write(s.path.join(".env"), b"X=\xff\n").unwrap();
+        assert!(check_restore(&dirs, &s).unwrap_err().contains("not UTF-8"));
+    }
+
+    #[test]
+    fn per_key_restore_keeps_a_missing_final_newline() {
+        let b = backup("DB_CONNECTION=mysql\nX=1", "shop");
+        let edited = b
+            .written
+            .replace("DB_CONNECTION=mysql\n", "DB_CONNECTION=mysql\nY=2\n");
+        let (out, left) = restore(&edited, &b);
+        assert!(left.is_empty());
+        assert_eq!(out, "DB_CONNECTION=mysql\nY=2\nX=1");
     }
 
     #[test]

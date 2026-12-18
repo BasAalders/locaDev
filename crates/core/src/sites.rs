@@ -374,6 +374,13 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        // A forgotten project is not left pointed at locaDev (design §6.12):
+        // if its .env can't be put back, the site stays.
+        envswitch::check_restore(&self.dirs, &site).map_err(|e| {
+            SiteError::Other(format!(
+                "{name}.bas was not removed: its .env could not be put back ({e})."
+            ))
+        })?;
         let _ = self.stop_share(name);
         self.set_on(name, false)?;
         let before = self.cfg.clone();
@@ -397,8 +404,8 @@ impl<E: Effects> Sites<E> {
         let _ = std::fs::remove_file(self.vhost_file(name));
         let _ = self.effects.nginx_reload();
         self.delete_files(&site.name);
-        // A forgotten project is not left pointed at locaDev (design §6.12).
-        // If this fails the kept values stay, so nothing is lost.
+        // Checked above; if it fails now anyway the kept values stay, and a
+        // later site of this name moves them aside, so nothing is lost.
         let _ = envswitch::switch_off(&self.dirs, &site);
         Ok(())
     }
@@ -410,6 +417,9 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        if envswitch::is_on(&self.dirs, &site) == on {
+            return Ok(Vec::new());
+        }
         let left = if on {
             envswitch::switch_on(&self.dirs, &site)?;
             Vec::new()
@@ -1556,6 +1566,35 @@ mod tests {
             SAIL_ENV
         );
         assert!(files_in(&t.sites.dirs.env_backups()).is_empty());
+    }
+
+    #[test]
+    fn a_remove_that_cannot_put_the_env_back_is_refused() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_env_switch("shop", true).unwrap();
+        std::fs::write(t.projects.join("shop/.env"), b"DB_HOST=\xff\n").unwrap();
+        t.sites.effects.calls.clear();
+        let e = t.sites.remove("shop").unwrap_err().to_string();
+        assert!(e.contains(".env"), "{e}");
+        assert!(t.sites.cfg.site("shop").is_some());
+        assert!(t.sites.effects.calls.is_empty());
+    }
+
+    #[test]
+    fn switching_to_the_state_it_is_in_restarts_nothing() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.set_env_switch("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_env_switch("shop", true).unwrap();
+        t.sites.set_env_switch("shop", false).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_env_switch("shop", false).unwrap();
+        assert!(t.sites.effects.calls.is_empty());
     }
 
     #[test]
