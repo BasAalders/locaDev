@@ -13,7 +13,7 @@ describe('nav', () => {
 	});
 	it('the nav follows the spec order; site details count as Sites', async () => {
 		const { NAV } = await import('../../src/lib/nav');
-		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Settings']);
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Appearance', 'Settings']);
 		expect(pageTitle('/databases')).toBe('Databases');
 		expect(pageTitle('/dashboard')).toBe('Dashboard');
 		expect(isCurrent('/', '/dashboard')).toBe(false);
@@ -22,6 +22,7 @@ describe('nav', () => {
 		expect(isCurrent('/', '/sites-x')).toBe(false);
 		expect(pageTitle('/mail')).toBe('Mail');
 		expect(pageTitle('/php')).toBe('PHP');
+		expect(pageTitle('/appearance')).toBe('Appearance');
 	});
 	it('the new-site progress page counts as Sites', () => {
 		expect(isCurrent('/', '/new')).toBe(true);
@@ -31,14 +32,14 @@ describe('nav', () => {
 });
 
 describe('sidebar groups', () => {
-	it('Dashboard and Sites on top, Databases and Mail under Tools, Settings at the foot', async () => {
+	it('Dashboard and Sites on top, Databases and Mail under Tools, Appearance and Settings at the foot', async () => {
 		const { NAV_GROUPS, NAV_FOOT, NAV } = await import('../../src/lib/nav');
 		expect(NAV_GROUPS.map((g) => [g.label, g.items.map((i) => i.label)])).toEqual([
 			[null, ['Dashboard', 'Sites']],
 			['Tools', ['Databases', 'Mail', 'PHP']]
 		]);
-		expect(NAV_FOOT.map((i) => i.label)).toEqual(['Settings']);
+		expect(NAV_FOOT.map((i) => i.label)).toEqual(['Appearance', 'Settings']);
 		// Every item is still in NAV, in sidebar order, so titles keep working.
-		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Settings']);
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Appearance', 'Settings']);
 	});
 });

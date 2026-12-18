@@ -3,6 +3,7 @@ import Database from '@lucide/svelte/icons/database';
 import Gauge from '@lucide/svelte/icons/gauge';
 import Globe from '@lucide/svelte/icons/globe';
 import Mail from '@lucide/svelte/icons/mail';
+import Palette from '@lucide/svelte/icons/palette';
 import Settings from '@lucide/svelte/icons/settings';
 import type { Component } from 'svelte';
 
@@ -38,7 +39,10 @@ export const NAV_GROUPS: readonly NavGroup[] = [
 ];
 
 /** Pinned to the bottom of the sidebar. */
-export const NAV_FOOT: readonly NavItem[] = [{ label: 'Settings', href: '/settings', icon: Settings }];
+export const NAV_FOOT: readonly NavItem[] = [
+	{ label: 'Appearance', href: '/appearance', icon: Palette },
+	{ label: 'Settings', href: '/settings', icon: Settings }
+];
 
 /** Every item, in sidebar order. */
 export const NAV: readonly NavItem[] = [...NAV_GROUPS.flatMap((g) => g.items), ...NAV_FOOT];
