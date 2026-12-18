@@ -303,6 +303,24 @@ This is a change the owner asks for with a switch, so it doesn't break the anti-
 
 Not in scope: Redis, switching sqlite to MySQL, `VITE_*`/`SESSION_DOMAIN` keys, running `config:clear`.
 
+### 6.13 Dashboard and Databases details (M4, 2026-12-18)
+
+Plan: `docs/superpowers/plans/2026-12-18-m4-dashboard-databases.md`. All *(my call)*.
+
+**Dashboard**
+- Sampled every 5 s, always; the last 180 samples (15 min) are kept. One process-list refresh costs a few ms, so the idle budget (§8) holds.
+- CPU % is a share of the **whole PC** (one-core percent ÷ logical CPUs), like Task Manager. RAM is the working set.
+- Rows: **locaDev** (the app, its window and its untracked runs such as Install), **Web server**, one row per **PHP pool** (shared by sites, so not split), **MariaDB / Meilisearch / Mailpit**, and **one row per site that is on** (its Vite, queue, tunnel). Each process counts once, in its nearest tracked ancestor; a reused PID (started before its "parent") is never counted.
+- Site rows have their on/off switch. Service rows have **no switch** and say which sites use them: services follow the sites (§6.4). *Owner to confirm: §5.4 says "each with its switch".*
+- Two graphs: total CPU % and total RAM (MB). Nav order Dashboard · Sites · Databases · Mail · Settings; the app still opens on Sites.
+
+**Databases**
+- Only while **locaDev's own** MariaDB process runs; never whatever else listens on 3306. Off: "MariaDB is off" with **Start MariaDB**, which keeps it running while the page is open and lets go when the owner leaves the page. Holds name their holder (New site, Databases), so one letting go never stops MariaDB under the other.
+- `information_schema`, `mysql`, `performance_schema` and `sys` are hidden.
+- 50 rows a page; click a header to sort (ascending, descending, none); search finds rows where any non-binary column contains the text. Cells are read as MariaDB's text for them.
+- Binary columns show "(binary, N bytes)" and can't be edited or searched. Read-only, with the reason shown: views, tables without a primary key, tables with a binary key.
+- Edit cell (text area, NULL for nullable columns), add row (each field Default / Value / NULL), delete row (asks first). Every write targets one row by its full primary key with `LIMIT 1`; if the row is gone, the page says so and changes nothing. MariaDB's own error messages are shown as they are.
+
 ## 7. Security
 
 - Everything listens on `127.0.0.1` only.
@@ -345,7 +363,7 @@ Answered on 2026-12-18: the `.env` switch (§6.12) restores only what it changed
 
 ## 12. Decisions made by Claude (owner may override)
 
-Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules.
+Every *(my call)* above, in short: working name locaDev; off page; mockup layouts as page layouts; no auto-restart of crashed processes; nginx; 4 php-cgi workers per version; pail replaced by the app's own log view; fallback dev processes; Install button for missing dependencies; MariaDB for "MySQL"; first-run download of tools; `php` shim follows the site's PHP version; no live reload on the phone; read-only tables without primary key; local MariaDB only; 15-minute graph; package name `family-ui`, pinned by git tag; hourly update check; version `0.1.<commits>`; app's own source folder; `install.ps1`; build tools listed not installed; below-normal build priority; `locadev.previous.exe` to go back; no locaDev CI; JSON config; per-user install; no code signing; budgets in §8; start with Windows off by default; sites off when the app starts; default projects folder; site name rules; M4: 5 s samples, CPU as a share of the whole PC, service rows without a switch, Databases page holds MariaDB while open, system databases hidden, binary columns read-only (§6.13).
 
 ## 13a. M2 approaches
 
