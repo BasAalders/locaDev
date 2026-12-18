@@ -309,17 +309,17 @@ Plan: `docs/superpowers/plans/2026-12-18-m4-dashboard-databases.md`. All *(my ca
 
 **Dashboard**
 - Sampled every 5 s, always; the last 180 samples (15 min) are kept. One process-list refresh costs a few ms, so the idle budget (§8) holds.
-- CPU % is a share of the **whole PC** (one-core percent ÷ logical CPUs), like Task Manager. RAM is the working set.
+- CPU % is a share of the **whole PC** (one-core percent ÷ logical CPUs), like Task Manager. RAM is the working set. Processes are read without their threads (on Linux, `sysinfo` otherwise lists each thread with the whole process's memory).
 - Rows: **locaDev** (the app, its window and its untracked runs such as Install), **Web server**, one row per **PHP pool** (shared by sites, so not split), **MariaDB / Meilisearch / Mailpit**, and **one row per site that is on** (its Vite, queue, tunnel). Each process counts once, in its nearest tracked ancestor; a reused PID (started before its "parent") is never counted.
 - Site rows have their on/off switch. Service rows have **no switch** and say which sites use them: services follow the sites (§6.4). *Owner to confirm: §5.4 says "each with its switch".*
-- Two graphs: total CPU % and total RAM (MB). Nav order Dashboard · Sites · Databases · Mail · Settings; the app still opens on Sites.
+- Two graphs: total CPU % and total RAM (MB), drawn with family-ui's `LineChart`. *To check on the PC: with Motion on Full its newest-point pulse and slide cost CPU while the page is open (2 cores under Xvfb without a GPU); if WebView2 shows the same, stop those animations in family-ui.* Nav order Dashboard · Sites · Databases · Mail · Settings; the app still opens on Sites.
 
 **Databases**
 - Only while **locaDev's own** MariaDB process runs; never whatever else listens on 3306. Off: "MariaDB is off" with **Start MariaDB**, which keeps it running while the page is open and lets go when the owner leaves the page. Holds name their holder (New site, Databases), so one letting go never stops MariaDB under the other.
 - `information_schema`, `mysql`, `performance_schema` and `sys` are hidden.
 - 50 rows a page; click a header to sort (ascending, descending, none); search finds rows where any non-binary column contains the text. Cells are read as MariaDB's text for them.
 - Binary columns show "(binary, N bytes)" and can't be edited or searched. Read-only, with the reason shown: views, tables without a primary key, tables with a binary key.
-- Edit cell (text area, NULL for nullable columns), add row (each field Default / Value / NULL), delete row (asks first). Every write targets one row by its full primary key with `LIMIT 1`; if the row is gone, the page says so and changes nothing. MariaDB's own error messages are shown as they are.
+- Edit cell (text area, NULL for nullable columns), add row (each field Default / Value / NULL; a field starts at Default only when the column fills itself, auto-increment or a default, otherwise at Value), delete row (a button at the start of the row; the confirm names the row by its key). Every write targets one row by its full primary key with `LIMIT 1`; if the row is gone, the page says so and changes nothing. MariaDB's own error messages are shown as they are.
 
 ## 7. Security
 
@@ -384,4 +384,4 @@ Every *(my call)* above, in short: working name locaDev; off page; mockup layout
 - The exact way the shared page gets its assets (§6.8), within the stated rules.
 - Confirming the Vite HTTPS env vars against the current laravel-vite-plugin.
 - Download URLs, pinned versions and checksums of the bundled tools.
-- Crate choices (process/Job Object handling, `sysinfo`, `sqlx`, Tauri plugins), within vpsManager's conventions.
+- Crate choices (process/Job Object handling, `sysinfo`, the `mysql` crate (not `sqlx`), Tauri plugins), within vpsManager's conventions.
