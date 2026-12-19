@@ -217,6 +217,8 @@ export interface StepView {
 
 export interface NewSiteView {
 	target: Target;
+	/** What is being made. */
+	kind: SiteKind;
 	steps: StepView[];
 	running: boolean;
 	/** Why it stopped: the failed step's message, or "Cancelled.". */
@@ -239,6 +241,13 @@ export interface NewSiteChoices {
 
 export const newSiteOptions = () => invoke<NewSiteChoices>('new_site_options');
 /** Rejects with a sentence when the name or folder can't be used. */
+export type NodeTemplate = 'next' | 'nuxt' | 'vite-react' | 'vite-vue' | 'vite-svelte';
+export interface NewNodeOptions {
+	name: string;
+	template: NodeTemplate;
+}
+export const newNodeCheck = (name: string) => invoke<Target>('new_node_check', { name });
+export const createNewNodeApp = (options: NewNodeOptions) => invoke<void>('create_new_node_app', { options });
 export const newSiteCheck = (name: string) => invoke<Target>('new_site_check', { name });
 export const createNewSite = (options: NewSiteOptions) => invoke<void>('create_new_site', { options });
 export const newSiteStatus = () => invoke<NewSiteView | null>('new_site_status');

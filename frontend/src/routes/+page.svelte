@@ -40,6 +40,8 @@
 		type SiteView
 	} from '$lib/api';
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
+	import NewNodeDialog from '$lib/sites/NewNodeDialog.svelte';
+	import NewChooser from '$lib/sites/NewChooser.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import SiteCard from '$lib/sites/SiteCard.svelte';
 	import KindBadge from '$lib/sites/KindBadge.svelte';
@@ -55,8 +57,11 @@
 	let busy = $state<Record<string, boolean>>({});
 	let adding = $state(false);
 	let starting = $state(false);
+	/** The New site chooser, then the dialog it picked. */
 	let newOpen = $state(false);
-	/** A New Laravel site job, while it runs or waits to be looked at. */
+	let laravelOpen = $state(false);
+	let nodeOpen = $state(false);
+	/** A New site job, while it runs or waits to be looked at. */
 	let making = $state<NewSiteView | null>(null);
 
 	// Name clash: ask for another name.
@@ -213,7 +218,7 @@
 		})();
 		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
 		void listen('new-site-changed', () => void load()).then((u) => stops.push(u));
-		// "New Laravel site" on the empty /new page comes here with ?new=1.
+		// "New site" on the empty /new page comes here with ?new=1.
 		if (page.url.searchParams.get('new') === '1') {
 			newOpen = true;
 			void goto('/', { replaceState: true, noScroll: true });
@@ -244,7 +249,7 @@
 		</div>
 		<div class="row">
 			<LayoutMenu slot="sites" />
-			<Button variant="secondary" icon={Plus} disabled={!!making?.running} title={making?.running ? 'A new site is being made' : undefined} onclick={() => (newOpen = true)}>New Laravel site</Button>
+			<Button variant="secondary" icon={Plus} disabled={!!making?.running} title={making?.running ? 'A new site is being made' : undefined} onclick={() => (newOpen = true)}>New site</Button>
 			<Button variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 		</div>
 	</div>
@@ -309,7 +314,7 @@
 				<EmptyState icon={Globe} title="No sites yet">
 					Add a project folder, or drop one on this window. It becomes https://&lt;name&gt;.bas and starts off.
 					{#snippet actions()}
-						<Button size="sm" variant="secondary" icon={Plus} disabled={!!making?.running} onclick={() => (newOpen = true)}>New Laravel site</Button>
+						<Button size="sm" variant="secondary" icon={Plus} disabled={!!making?.running} onclick={() => (newOpen = true)}>New site</Button>
 						<Button size="sm" variant="primary" icon={FolderPlus} loading={adding} onclick={chooseFolder}>Add folder</Button>
 					{/snippet}
 				</EmptyState>
@@ -403,7 +408,13 @@
 	onCancel={() => (inside = null)}
 />
 
-<NewSiteDialog bind:open={newOpen} onclose={() => (newOpen = false)} />
+<NewChooser
+	bind:open={newOpen}
+	onclose={() => (newOpen = false)}
+	onpick={(k) => (k === 'node' ? (nodeOpen = true) : (laravelOpen = true))}
+/>
+<NewSiteDialog bind:open={laravelOpen} onclose={() => (laravelOpen = false)} />
+<NewNodeDialog bind:open={nodeOpen} onclose={() => (nodeOpen = false)} />
 
 <style>
 	.cards {

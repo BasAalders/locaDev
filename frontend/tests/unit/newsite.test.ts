@@ -6,6 +6,7 @@ function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<
 	const ids: StepView['id'][] = ['create', 'database', 'npm-install', 'build', 'migrate', 'add-site'];
 	return {
 		target: { name: 'shop', url: 'https://shop.bas', folder: 'C:\\Sites\\shop', database: 'shop' },
+		kind: 'laravel',
 		steps: ids.map((id) => ({ id, label: id, state: states[id] ?? 'pending' })),
 		running: true,
 		error: null,
@@ -65,5 +66,20 @@ describe('new site progress', () => {
 		expect(canCancel(view({ create: 'running' }))).toBe(true);
 		expect(canCancel(view({ create: 'done', 'add-site': 'running' }))).toBe(false);
 		expect(canCancel(view({ create: 'failed' }, { running: false }))).toBe(false);
+	});
+});
+
+describe('New Node app', () => {
+	it('offers the five templates in order', async () => {
+		const { NODE_TEMPLATES } = await import('$lib/sites/newsite');
+		expect(NODE_TEMPLATES.map((t) => t.value)).toEqual(['next', 'nuxt', 'vite-react', 'vite-vue', 'vite-svelte']);
+		expect(NODE_TEMPLATES[0]!.label).toBe('Next.js');
+	});
+
+	it('titles the job by what it makes', async () => {
+		const { jobTitle } = await import('$lib/sites/newsite');
+		expect(jobTitle(null)).toBe('New site');
+		expect(jobTitle({ target: { name: 'shop' }, kind: 'node' } as NewSiteView)).toBe('New Node app shop');
+		expect(jobTitle({ target: { name: 'shop' }, kind: 'laravel' } as NewSiteView)).toBe('New Laravel site shop');
 	});
 });

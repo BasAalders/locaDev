@@ -1,5 +1,20 @@
-// New Laravel site page logic, kept out of the components so it can be tested.
-import type { NewSiteView, Step, StepState } from '$lib/api';
+// New site (Laravel site, Node app) page logic, kept out of the components so it can be tested.
+import type { NewSiteView, NodeTemplate, Step, StepState } from '$lib/api';
+
+/** New Node app's frameworks, in the dialog's order. */
+export const NODE_TEMPLATES: { value: NodeTemplate; label: string }[] = [
+	{ value: 'next', label: 'Next.js' },
+	{ value: 'nuxt', label: 'Nuxt' },
+	{ value: 'vite-react', label: 'Vite + React' },
+	{ value: 'vite-vue', label: 'Vite + Vue' },
+	{ value: 'vite-svelte', label: 'Vite + Svelte' }
+];
+
+/** The progress page's title. */
+export function jobTitle(v: NewSiteView | null): string {
+	if (!v) return 'New site';
+	return `${v.kind === 'node' ? 'New Node app' : 'New Laravel site'} ${v.target.name}`;
+}
 
 const WORDS: Record<StepState, string> = {
 	pending: 'waiting',

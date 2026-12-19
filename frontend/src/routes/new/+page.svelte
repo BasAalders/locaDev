@@ -1,5 +1,5 @@
 <script lang="ts">
-	// New Laravel site in progress: the steps in order, the shown step's live
+	// A new site (Laravel site or Node app) in progress: the steps in order, the shown step's live
 	// output, Cancel; then the site, or the folder with Delete / Add anyway.
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -31,7 +31,7 @@
 		type Step
 	} from '$lib/api';
 	import { appendCapped } from '$lib/sites/details';
-	import { canCancel, letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
+	import { canCancel, jobTitle, letGoOnLeave, outcome, shownStep, stepWord } from '$lib/sites/newsite';
 	import { errorMessage } from '$lib/sites/sites';
 
 	let view = $state<NewSiteView | null | undefined>(undefined);
@@ -132,7 +132,7 @@
 	<div class="page-head">
 		<div>
 			<button type="button" class="back link-btn" onclick={() => leave('/')}><ArrowLeft size={14} /> Sites</button>
-			<h1>{view ? `New site ${view.target.name}` : 'New Laravel site'}</h1>
+			<h1>{jobTitle(view ?? null)}</h1>
 			{#if view}
 				<p class="meta">
 					<span class="mono">{view.target.url}</span>
@@ -165,16 +165,16 @@
 	{:else if view === null}
 		<div class="card">
 			<EmptyState icon={Plus} title="Nothing is being made">
-				Start a new Laravel site from the Sites page.
+				Start a new site from the Sites page.
 				{#snippet actions()}
-					<Button size="sm" variant="primary" icon={Plus} onclick={() => goto('/?new=1')}>New Laravel site</Button>
+					<Button size="sm" variant="primary" icon={Plus} onclick={() => goto('/?new=1')}>New site</Button>
 				{/snippet}
 			</EmptyState>
 		</div>
 	{:else}
 		{#if result === 'added'}
 			<Alert tone="success" title="{view.target.name}.bas is ready">
-				<p>It is off. Turn it on to start its database, queue and Vite.</p>
+				<p>It is off. Turn it on to start {view.kind === 'node' ? 'its dev server' : 'its database, queue and Vite'}.</p>
 				{#snippet action()}
 					<div class="row">
 						<Button size="sm" variant="ghost" onclick={() => leave('/')}>Go to Sites</Button>
