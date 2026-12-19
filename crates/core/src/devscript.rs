@@ -122,9 +122,13 @@ pub fn framework(package_json: &str) -> Framework {
 pub fn node_dev_proc(site: &Site, port: u16, fw: Framework) -> DevProc {
     let port_s = port.to_string();
     let host = "127.0.0.1";
+    let site_host = format!("{}.bas", site.name);
     let flags: Vec<&str> = match fw {
         Framework::Vite => vec!["--port", &port_s, "--strictPort", "--host", host],
-        Framework::Next => vec!["-p", &port_s, "-H", host],
+        // Next serves dev resources (and live reload) only to its own -H host
+        // or localhost. The name resolves to 127.0.0.1 through the hosts block,
+        // so it still listens on 127.0.0.1 only.
+        Framework::Next => vec!["-p", &port_s, "-H", &site_host],
         Framework::Nuxt => vec!["--port", &port_s, "--host", host],
         Framework::Unknown => vec![],
     };
@@ -143,7 +147,7 @@ pub fn node_dev_proc(site: &Site, port: u16, fw: Framework) -> DevProc {
             // Newer Vite refuses Host headers it does not know.
             (
                 "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS".into(),
-                format!("{}.bas", site.name),
+                site_host.clone(),
             ),
         ],
     }
@@ -936,7 +940,9 @@ mod tests {
         );
         assert_eq!(
             args(Framework::Next),
-            ["run", "dev", "--", "-p", "3100", "-H", "127.0.0.1"]
+            // Next only lets its own -H host load dev resources (live
+            // reload); the name resolves to 127.0.0.1 through the hosts block.
+            ["run", "dev", "--", "-p", "3100", "-H", "shop.bas"]
         );
         assert_eq!(
             args(Framework::Nuxt),

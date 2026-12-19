@@ -1,7 +1,7 @@
 //! New Laravel site (design §6.5): the name check, the steps, and each step's
 //! commands, copied from `laravel/installer` (checked 2026-12-17).
 
-use crate::config::Config;
+use crate::config::{Config, SiteKind};
 use crate::devscript::Program;
 use crate::names::unique_name;
 use crate::services::DbNeed;
@@ -57,9 +57,12 @@ pub struct Target {
     pub database: String,
 }
 
-/// What a new site needs that Setup has not installed yet (`missing` is
-/// `setup::missing_parts`), said in one sentence; `None` when nothing.
-pub fn needs_setup(missing: &[crate::setup::Part]) -> Option<String> {
+/// What a new site needs (`wanted`) that Setup has not installed yet
+/// (`missing` is `setup::missing_parts`), said in one sentence; `None` when nothing.
+pub fn needs_setup(
+    missing: &[crate::setup::Part],
+    wanted: &[crate::setup::Part],
+) -> Option<String> {
     use crate::setup::Part;
     let names: Vec<&str> = [
         (Part::Composer, "Composer"),
@@ -67,7 +70,7 @@ pub fn needs_setup(missing: &[crate::setup::Part]) -> Option<String> {
         (Part::MariaDb, "MariaDB"),
     ]
     .into_iter()
-    .filter(|(p, _)| missing.contains(p))
+    .filter(|(p, _)| missing.contains(p) && wanted.contains(p))
     .map(|(_, n)| n)
     .collect();
     let list = match names.as_slice() {
@@ -78,6 +81,45 @@ pub fn needs_setup(missing: &[crate::setup::Part]) -> Option<String> {
     Some(format!(
         "{list} not installed yet. Run Setup from the Sites page first."
     ))
+}
+
+/// What the New site job makes: a Laravel site or a Node app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewRequest {
+    Laravel(NewSiteOptions),
+    Node(crate::newnode::NewNodeOptions),
+}
+
+impl NewRequest {
+    pub fn name(&self) -> &str {
+        match self {
+            NewRequest::Laravel(o) => &o.name,
+            NewRequest::Node(o) => &o.name,
+        }
+    }
+
+    pub fn steps(&self) -> Vec<Step> {
+        match self {
+            NewRequest::Laravel(o) => steps(o),
+            NewRequest::Node(_) => crate::newnode::steps(),
+        }
+    }
+
+    /// The Setup parts it runs with.
+    pub fn wanted_parts(&self) -> Vec<crate::setup::Part> {
+        use crate::setup::Part;
+        match self {
+            NewRequest::Laravel(_) => vec![Part::Composer, Part::Node, Part::MariaDb],
+            NewRequest::Node(_) => vec![Part::Node],
+        }
+    }
+
+    pub fn kind(&self) -> SiteKind {
+        match self {
+            NewRequest::Laravel(_) => SiteKind::Laravel,
+            NewRequest::Node(_) => SiteKind::Node,
+        }
+    }
 }
 
 /// The name as `.bas` name and folder in the projects folder; refused when
@@ -476,7 +518,7 @@ pub trait NewSiteEffects {
     fn hold_mariadb(&mut self) -> Result<(), String>;
     fn release_mariadb(&mut self);
     fn ensure_database(&mut self, db: &DbNeed) -> Result<(), String>;
-    fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String>;
+    fn add_site(&mut self, t: &Target, php: &str, kind: SiteKind) -> Result<(), String>;
     /// Whether the owner pressed Cancel.
     fn cancelled(&self) -> bool;
 }
@@ -489,18 +531,32 @@ pub fn run(
     fx: &mut impl NewSiteEffects,
 ) -> Result<(), (Step, RunError)> {
     let mut held = false;
+    let result = run_steps(&steps(o), fx, |fx, step| {
+        do_step(o, t, projects_dir, fx, step, &mut held)
+    });
+    if held {
+        fx.release_mariadb();
+    }
+    result
+}
+
+/// Runs `steps` in order with `each`; stops at the first that fails or is
+/// cancelled. A panic in a step fails that step like any failure, so the
+/// caller can let go of what it holds and the folder keeps its Delete / Add
+/// choices.
+pub(crate) fn run_steps<E: NewSiteEffects>(
+    steps: &[Step],
+    fx: &mut E,
+    mut each: impl FnMut(&mut E, Step) -> Result<(), RunError>,
+) -> Result<(), (Step, RunError)> {
     let mut result = Ok(());
-    for step in steps(o) {
+    for &step in steps {
         // Also between steps: Database and Add site run no command that sees it.
         let r = if fx.cancelled() {
             Err(RunError::Cancelled)
         } else {
             fx.step(step, StepState::Running);
-            // A bug in a step fails that step like any failure: MariaDB is let
-            // go and the folder keeps its Delete / Add choices.
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                do_step(o, t, projects_dir, fx, step, &mut held)
-            }));
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| each(fx, step)));
             caught.unwrap_or_else(|p| Err(fail(fx, step, internal_error(p.as_ref()))))
         };
         match r {
@@ -516,9 +572,6 @@ pub fn run(
             }
         }
     }
-    if held {
-        fx.release_mariadb();
-    }
     result
 }
 
@@ -533,7 +586,7 @@ pub fn internal_error(p: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// A failure that is not a command's: said in the step's log too.
-fn fail(fx: &mut impl NewSiteEffects, step: Step, text: String) -> RunError {
+pub(crate) fn fail(fx: &mut impl NewSiteEffects, step: Step, text: String) -> RunError {
     fx.note(step, &text);
     RunError::Failed(text)
 }
@@ -618,7 +671,9 @@ fn do_step(
         Step::NpmInstall | Step::Build | Step::Migrate => {
             run_all(fx, step, &node_cmds(step, folder))
         }
-        Step::AddSite => fx.add_site(t, &o.php).map_err(|e| fail(fx, step, e)),
+        Step::AddSite => fx
+            .add_site(t, &o.php, SiteKind::Laravel)
+            .map_err(|e| fail(fx, step, e)),
     }
 }
 
@@ -721,7 +776,8 @@ mod tests {
                 .push(format!("db {}:{}:{}", db.database, db.user, db.password));
             Ok(())
         }
-        fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String> {
+        fn add_site(&mut self, t: &Target, php: &str, kind: SiteKind) -> Result<(), String> {
+            assert_eq!(kind, SiteKind::Laravel);
             self.calls.push(format!("add {} {php}", t.name));
             match &self.add_error {
                 Some(e) => Err(e.clone()),
@@ -847,22 +903,28 @@ mod tests {
     #[test]
     fn a_new_site_needs_composer_node_and_mariadb_installed() {
         use crate::setup::Part;
-        assert_eq!(needs_setup(&[]), None);
+        let laravel = NewRequest::Laravel(opts(Kit::None, Tests::Pest, false)).wanted_parts();
+        let laravel_parts = laravel.as_slice();
+        assert_eq!(needs_setup(&[], laravel_parts), None);
         // Tools a new site doesn't use don't matter.
         assert_eq!(
-            needs_setup(&[Part::Meilisearch, Part::Mailpit, Part::Ca]),
+            needs_setup(&[Part::Meilisearch, Part::Mailpit, Part::Ca], laravel_parts),
             None
         );
         assert_eq!(
-            needs_setup(&[Part::Node]).unwrap(),
+            needs_setup(&[Part::Node], laravel_parts).unwrap(),
             "Node is not installed yet. Run Setup from the Sites page first."
         );
         assert_eq!(
-            needs_setup(&[Part::Composer, Part::Mailpit, Part::MariaDb]).unwrap(),
+            needs_setup(
+                &[Part::Composer, Part::Mailpit, Part::MariaDb],
+                laravel_parts
+            )
+            .unwrap(),
             "Composer and MariaDB are not installed yet. Run Setup from the Sites page first."
         );
         assert_eq!(
-            needs_setup(&[Part::MariaDb, Part::Node, Part::Composer]).unwrap(),
+            needs_setup(&[Part::MariaDb, Part::Node, Part::Composer], laravel_parts).unwrap(),
             "Composer, Node and MariaDB are not installed yet. Run Setup from the Sites page first."
         );
     }

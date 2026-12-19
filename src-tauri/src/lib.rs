@@ -205,6 +205,8 @@ pub fn run() {
             newsite::new_site_options,
             newsite::new_site_check,
             newsite::create_new_site,
+            newsite::new_node_check,
+            newsite::create_new_node_app,
             newsite::new_site_status,
             newsite::new_site_output,
             newsite::cancel_new_site,

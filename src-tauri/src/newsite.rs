@@ -1,4 +1,4 @@
-//! The New Laravel site job: one at a time, on its own thread. The steps and
+//! The New site job (a Laravel site or a Node app): one at a time, on its own thread. The steps and
 //! their order live in `locadev_core::newsite`; this runs them with the app's
 //! tools (inside the Job Object) and keeps what the window shows.
 
@@ -8,8 +8,9 @@ use locadev_core::config::SiteKind;
 use locadev_core::devscript::tool_spec;
 use locadev_core::gate::Work;
 use locadev_core::logtail::read_from;
+use locadev_core::newnode::NewNodeOptions;
 use locadev_core::newsite::{
-    self, Cmd, NewSiteEffects, NewSiteOptions, Step, StepState, Target, steps,
+    self, Cmd, NewRequest, NewSiteEffects, NewSiteOptions, Step, StepState, Target,
 };
 use locadev_core::paths::DataDirs;
 use locadev_core::services::{DbNeed, Service};
@@ -35,6 +36,8 @@ pub struct StepView {
 #[derive(Serialize, Clone, Debug)]
 pub struct NewSiteView {
     pub target: Target,
+    /// What is being made: a Laravel site or a Node app.
+    pub kind: SiteKind,
     pub steps: Vec<StepView>,
     pub running: bool,
     /// Why the job stopped: the failed step's message, or "Cancelled.".
@@ -48,8 +51,10 @@ pub struct NewSiteView {
 }
 
 pub struct Job {
-    pub options: NewSiteOptions,
+    pub request: NewRequest,
     pub target: Target,
+    /// The PHP the new site gets (a Node app: the default).
+    pub php: String,
     pub steps: Vec<StepView>,
     pub running: bool,
     pub error: Option<String>,
@@ -64,8 +69,9 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(options: NewSiteOptions, target: Target) -> Job {
-        let steps = steps(&options)
+    pub fn new(request: NewRequest, target: Target, php: String) -> Job {
+        let steps = request
+            .steps()
             .into_iter()
             .map(|id| StepView {
                 id,
@@ -74,8 +80,9 @@ impl Job {
             })
             .collect();
         Job {
-            options,
+            request,
             target,
+            php,
             steps,
             running: true,
             error: None,
@@ -90,6 +97,7 @@ impl Job {
     pub fn view(&self) -> NewSiteView {
         NewSiteView {
             target: self.target.clone(),
+            kind: self.request.kind(),
             steps: self.steps.clone(),
             running: self.running,
             error: self.error.clone(),
@@ -351,10 +359,10 @@ impl NewSiteEffects for RealNewSite {
         self.with_sites(|s| s.effects.ensure_database(db))
     }
 
-    fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String> {
+    fn add_site(&mut self, t: &Target, php: &str, kind: SiteKind) -> Result<(), String> {
         let (added, err) = self.with_sites(|s| {
             let r = s
-                .add_new(&t.folder, &t.name, php, SiteKind::Laravel)
+                .add_new(&t.folder, &t.name, php, kind)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
             add_outcome(r, s.cfg.site(&t.name).is_some())
@@ -382,11 +390,21 @@ pub struct NewSiteChoices {
     pub needs_setup: Option<String>,
 }
 
-fn needs_setup(dirs: &DataDirs, cfg: &locadev_core::config::Config) -> Option<String> {
-    newsite::needs_setup(&locadev_core::setup::missing_parts(
-        dirs,
-        &cfg.settings.default_php,
-    ))
+fn needs_setup(
+    dirs: &DataDirs,
+    cfg: &locadev_core::config::Config,
+    wanted: &[locadev_core::setup::Part],
+) -> Option<String> {
+    newsite::needs_setup(
+        &locadev_core::setup::missing_parts(dirs, &cfg.settings.default_php),
+        wanted,
+    )
+}
+
+/// The Setup parts a new Laravel site runs with.
+fn laravel_parts() -> Vec<locadev_core::setup::Part> {
+    use locadev_core::setup::Part;
+    vec![Part::Composer, Part::Node, Part::MariaDb]
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -432,7 +450,7 @@ pub async fn new_site_options(app: AppHandle) -> Result<NewSiteChoices, String> 
             php_versions: installed_php(&dirs),
             default_php: cfg.settings.default_php.clone(),
             projects_dir: cfg.settings.projects_dir.display().to_string(),
-            needs_setup: needs_setup(&dirs, &cfg),
+            needs_setup: needs_setup(&dirs, &cfg, &laravel_parts()),
         }
     })
     .await
@@ -445,21 +463,38 @@ pub async fn new_site_check(app: AppHandle, name: String) -> Result<Target, Stri
 
 #[tauri::command]
 pub async fn create_new_site(app: AppHandle, options: NewSiteOptions) -> Result<(), String> {
-    blocking(move || start(&app, options)).await?
+    blocking(move || start(&app, NewRequest::Laravel(options))).await?
 }
 
-fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
+/// The name check for New Node app: the same as New Laravel site's.
+#[tauri::command]
+pub async fn new_node_check(app: AppHandle, name: String) -> Result<Target, String> {
+    blocking(move || check_name(&app, &name)).await?
+}
+
+#[tauri::command]
+pub async fn create_new_node_app(app: AppHandle, options: NewNodeOptions) -> Result<(), String> {
+    blocking(move || start(&app, NewRequest::Node(options))).await?
+}
+
+fn start(app: &AppHandle, request: NewRequest) -> Result<(), String> {
     let (dirs, cfg) = dirs_and_cfg(app);
-    if let Some(why) = needs_setup(&dirs, &cfg) {
+    if let Some(why) = needs_setup(&dirs, &cfg, &request.wanted_parts()) {
         return Err(why);
     }
-    if !installed_php(&dirs).contains(&options.php) {
-        return Err(format!("PHP {} is not installed.", options.php));
-    }
-    // Composer needs the app's php.ini (openssl, zip) in the chosen version too.
-    locadev_core::setup::ensure_php_ini(&dirs, &options.php)
-        .map_err(|e| format!("could not write php.ini for PHP {}: {e:#}", options.php))?;
-    let target = check_name(app, &options.name)?;
+    let php = match &request {
+        NewRequest::Laravel(o) => {
+            if !installed_php(&dirs).contains(&o.php) {
+                return Err(format!("PHP {} is not installed.", o.php));
+            }
+            // Composer needs the app's php.ini (openssl, zip) in the chosen version too.
+            locadev_core::setup::ensure_php_ini(&dirs, &o.php)
+                .map_err(|e| format!("could not write php.ini for PHP {}: {e:#}", o.php))?;
+            o.php.clone()
+        }
+        NewRequest::Node(_) => cfg.settings.default_php.clone(),
+    };
+    let target = check_name(app, request.name())?;
     let state = app.state::<AppState>();
     // Held by the job's thread until it ends, also if it panics.
     let pass = state.gate.begin(Work::NewSite).map_err(|w| match w {
@@ -471,11 +506,11 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     let logs = dirs.new_site_logs();
     let _ = std::fs::remove_dir_all(&logs);
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot make {}: {e}", logs.display()))?;
-    let job = Job::new(options.clone(), target.clone());
+    let job = Job::new(request.clone(), target.clone(), php.clone());
     let mut fx = RealNewSite {
         app: app.clone(),
         dirs,
-        php: options.php.clone(),
+        php: php.clone(),
         cancel: job.cancel.clone(),
         base_path: std::env::var_os("PATH").unwrap_or_default(),
         folder: target.folder.clone(),
@@ -488,8 +523,11 @@ fn start(app: &AppHandle, options: NewSiteOptions) -> Result<(), String> {
     let app = app.clone();
     std::thread::spawn(move || {
         let _pass = pass;
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            newsite::run(&options, &target, &projects_dir, &mut fx)
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &request {
+            NewRequest::Laravel(o) => newsite::run(o, &target, &projects_dir, &mut fx),
+            NewRequest::Node(o) => {
+                locadev_core::newnode::run(o, &target, &projects_dir, &php, &mut fx)
+            }
         }));
         if r.is_err() && fx.held {
             fx.release_mariadb();
@@ -576,11 +614,11 @@ pub async fn new_site_delete_folder(app: AppHandle) -> Result<(), String> {
 pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let (target, php) = {
+        let (target, php, kind) = {
             let slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
             let job = slot.as_ref().ok_or("Nothing is being made.")?;
             begin_add_anyway(job)?;
-            (job.target.clone(), job.options.php.clone())
+            (job.target.clone(), job.php.clone(), job.request.kind())
         };
         if !target.folder.is_dir() {
             return Err(format!("{} is not there any more", target.folder.display()));
@@ -588,7 +626,7 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
         let (added, err) = {
             let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
             let r = sites
-                .add_new(&target.folder, &target.name, &php, SiteKind::Laravel)
+                .add_new(&target.folder, &target.name, &php, kind)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
             add_outcome(r, sites.cfg.site(&target.name).is_some())
@@ -627,20 +665,42 @@ mod tests {
 
     fn job_in(dir: &Path) -> Job {
         Job::new(
-            NewSiteOptions {
+            NewRequest::Laravel(NewSiteOptions {
                 name: "shop".into(),
                 php: "8.4".into(),
                 kit: Kit::None,
                 tests: Tests::Pest,
                 scout: false,
-            },
+            }),
             Target {
                 name: "shop".into(),
                 url: "https://shop.bas".into(),
                 folder: dir.join("shop"),
                 database: "shop".into(),
             },
+            "8.4".into(),
         )
+    }
+
+    #[test]
+    fn a_node_job_shows_its_three_steps() {
+        use locadev_core::newnode::{NewNodeOptions, NodeTemplate};
+        let dir = tempfile::tempdir().unwrap();
+        let t = job_in(dir.path()).target;
+        let job = Job::new(
+            NewRequest::Node(NewNodeOptions {
+                name: "shop".into(),
+                template: NodeTemplate::Next,
+            }),
+            t,
+            "8.4".into(),
+        );
+        let v = job.view();
+        let ids: Vec<&str> = v.steps.iter().map(|s| s.id.id()).collect();
+        assert_eq!(ids, ["create", "npm-install", "add-site"]);
+        assert_eq!(v.kind, SiteKind::Node);
+        let laravel = job_in(dir.path());
+        assert_eq!(laravel.view().kind, SiteKind::Laravel);
     }
 
     /// What the delete command does, without the app: check under the job

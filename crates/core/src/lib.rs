@@ -17,6 +17,7 @@ pub mod hosts_file;
 pub mod inside;
 pub mod logtail;
 pub mod names;
+pub mod newnode;
 pub mod newsite;
 pub mod nginx;
 pub mod nodeport;
