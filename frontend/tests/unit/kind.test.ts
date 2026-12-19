@@ -9,6 +9,12 @@ describe('detailRows', () => {
 		expect(detailRows({ kind: 'laravel', env_found: false, port: null, framework: null }).mariadbSwitch).toBe(false);
 	});
 
+	it('keeps the .env card on any site whose switch is on, so it can be turned off', () => {
+		const on = { env_found: true, on: true, changes: [], config_cached: false };
+		expect(detailRows({ kind: 'php', env_found: true, port: null, framework: null, env_switch: on }).envSwitch).toBe(true);
+		expect(detailRows({ kind: 'node', env_found: true, port: null, framework: null, env_switch: on }).envSwitch).toBe(true);
+	});
+
 	it('shows the .env switch only for Laravel', () => {
 		for (const kind of ['php', 'wordpress', 'node'] as const) {
 			expect(detailRows({ kind, env_found: true, port: null, framework: null }).envSwitch).toBe(false);

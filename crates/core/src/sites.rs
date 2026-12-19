@@ -152,9 +152,15 @@ impl<E: Effects> Sites<E> {
     /// starts off, design §5.2).
     pub fn start(dirs: DataDirs, effects: E) -> Result<Self, String> {
         let mut cfg = Config::load(&dirs.config_file()).map_err(|e| e.to_string())?;
-        // Sites saved before M6 have no kind: detected once, then saved.
+        // Sites saved before M6 have no kind: detected once, then saved. A
+        // folder that is not there (a drive not ready yet) waits for a later
+        // start; meanwhile the site acts as PHP.
         let mut detected = false;
-        for site in cfg.sites.iter_mut().filter(|s| s.kind.is_none()) {
+        for site in cfg
+            .sites
+            .iter_mut()
+            .filter(|s| s.kind.is_none() && s.path.is_dir())
+        {
             site.kind = Some(detect_kind(&site.path));
             detected = true;
         }
@@ -169,8 +175,9 @@ impl<E: Effects> Sites<E> {
             share_attempts: 0,
             effects,
         };
+        // A failed save only means detecting again at the next start.
         if detected {
-            sites.save()?;
+            let _ = sites.save();
         }
         std::fs::create_dir_all(sites.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
         // Shares end when locaDev ends: their nginx files go too.
@@ -1295,7 +1302,10 @@ mod tests {
         assert_eq!(sites.cfg.sites[0].kind, Some(SiteKind::Laravel));
         let text = std::fs::read_to_string(dirs.config_file()).unwrap();
         assert!(text.contains("\"kind\": \"laravel\""), "{text}");
-        assert!(text.contains("\"kind\": \"php\""), "{text}");
+        // A folder that is not there yet (a drive not ready at sign-in) is
+        // not decided: it stays kind-less and acts as PHP until it is back.
+        assert_eq!(sites.cfg.sites[1].kind, None);
+        assert!(!text.contains("\"kind\": \"php\""), "{text}");
         drop(sites);
         let before = std::fs::metadata(dirs.config_file())
             .unwrap()
@@ -1309,6 +1319,37 @@ mod tests {
             .modified()
             .unwrap();
         assert_eq!(before, after, "a second start saves nothing");
+    }
+
+    #[test]
+    fn a_folder_back_at_the_next_start_is_detected_then() {
+        let tmp = tempfile::tempdir().unwrap();
+        let later = tmp.path().join("later");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        let mut cfg = Config::default();
+        cfg.sites
+            .push(Site::new("later".into(), later.clone(), "8.4".into()));
+        cfg.save(&dirs.config_file()).unwrap();
+        drop(Sites::start(dirs.clone(), Fake::default()).unwrap());
+        laravel(&later, None);
+        let sites = Sites::start(dirs.clone(), Fake::default()).unwrap();
+        assert_eq!(sites.cfg.sites[0].kind, Some(SiteKind::Laravel));
+        assert_eq!(saved_at(&dirs).sites[0].kind, Some(SiteKind::Laravel));
+    }
+
+    #[test]
+    fn a_failed_detection_save_does_not_stop_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lara = tmp.path().join("lara");
+        laravel(&lara, None);
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        let mut cfg = Config::default();
+        cfg.sites.push(Site::new("lara".into(), lara, "8.4".into()));
+        cfg.save(&dirs.config_file()).unwrap();
+        // The save goes through config.json.tmp: a folder there makes it fail.
+        std::fs::create_dir(dirs.config_file().with_file_name("config.json.tmp")).unwrap();
+        let sites = Sites::start(dirs.clone(), Fake::default()).unwrap();
+        assert_eq!(sites.cfg.sites[0].kind, Some(SiteKind::Laravel));
     }
 
     #[test]
@@ -1378,12 +1419,16 @@ mod tests {
         let mut t = setup();
         node_site(&t.projects.join("shop"));
         t.sites.add(&t.projects.join("shop"), None).unwrap();
-        t.sites.effects.dev_errors = vec!["dev: npm run dev ended at once".into()];
+        // `npm run dev` starts and then ends: the turn-on does not wait or
+        // fail. The details page shows the Install button (missing
+        // node_modules) and the process's last lines; nginx shows the
+        // starting page, which points there.
         t.sites.set_on("shop", true).unwrap();
         assert!(t.sites.on.contains("shop"));
-        assert!(!t.sites.dev_errors["shop"].is_empty());
         assert!(t.sites.effects.calls.contains(&"dev shop dev".to_string()));
         assert!(inspect(&t.sites.cfg.sites[0]).missing_node_modules);
+        let page = std::fs::read_to_string(t.sites.starting_page_file("shop")).unwrap();
+        assert!(page.contains("details page"), "{page}");
     }
 
     #[test]
@@ -1761,6 +1806,10 @@ mod tests {
             projects,
             sites,
         }
+    }
+
+    fn saved_at(dirs: &DataDirs) -> Config {
+        Config::load(&dirs.config_file()).unwrap()
     }
 
     fn saved(t: &T) -> Config {

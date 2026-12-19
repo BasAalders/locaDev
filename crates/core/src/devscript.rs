@@ -120,6 +120,34 @@ pub fn framework(package_json: &str) -> Framework {
 /// A Node site's `npm run dev` on `port`, on 127.0.0.1 only (M6 design,
 /// "Node sites"). Frameworks that ignore `PORT`/`HOST` get their own flags.
 pub fn node_dev_proc(site: &Site, port: u16, fw: Framework) -> DevProc {
+    let loopback = fw == Framework::Next && name_is_loopback_only(&format!("{}.bas", site.name));
+    node_dev_proc_with(site, port, fw, loopback)
+}
+
+/// Every address `host` resolves to is 127.0.0.1 (and there is one).
+pub fn name_is_loopback_only(host: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    match (host, 0).to_socket_addrs() {
+        Ok(addrs) => {
+            let addrs: Vec<_> = addrs.collect();
+            !addrs.is_empty()
+                && addrs
+                    .iter()
+                    .all(|a| a.ip() == std::net::IpAddr::from([127, 0, 0, 1]))
+        }
+        Err(_) => false,
+    }
+}
+
+/// `node_dev_proc`, told whether `<name>.bas` resolves to 127.0.0.1 only.
+/// Next gets `-H <name>.bas` only then, so it never listens beyond 127.0.0.1;
+/// otherwise `-H 127.0.0.1` (safe, but Next then refuses live reload).
+pub fn node_dev_proc_with(
+    site: &Site,
+    port: u16,
+    fw: Framework,
+    name_is_loopback: bool,
+) -> DevProc {
     let port_s = port.to_string();
     let host = "127.0.0.1";
     let site_host = format!("{}.bas", site.name);
@@ -128,7 +156,8 @@ pub fn node_dev_proc(site: &Site, port: u16, fw: Framework) -> DevProc {
         // Next serves dev resources (and live reload) only to its own -H host
         // or localhost. The name resolves to 127.0.0.1 through the hosts block,
         // so it still listens on 127.0.0.1 only.
-        Framework::Next => vec!["-p", &port_s, "-H", &site_host],
+        Framework::Next if name_is_loopback => vec!["-p", &port_s, "-H", &site_host],
+        Framework::Next => vec!["-p", &port_s, "-H", host],
         Framework::Nuxt => vec!["--port", &port_s, "--host", host],
         Framework::Unknown => vec![],
     };
@@ -924,7 +953,7 @@ mod tests {
     #[test]
     fn node_dev_proc_sets_port_host_and_flags() {
         let s = site();
-        let args = |fw| node_dev_proc(&s, 3100, fw).args;
+        let args = |fw| node_dev_proc_with(&s, 3100, fw, true).args;
         assert_eq!(
             args(Framework::Vite),
             [
@@ -969,6 +998,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn next_falls_back_to_127_when_the_name_is_not_loopback_only() {
+        let s = site();
+        let p = node_dev_proc_with(&s, 3100, Framework::Next, false);
+        assert_eq!(
+            p.args,
+            ["run", "dev", "--", "-p", "3100", "-H", "127.0.0.1"]
+        );
+        assert!(name_is_loopback_only("127.0.0.1"));
+        assert!(!name_is_loopback_only("no-such-name.invalid"));
     }
 
     #[test]

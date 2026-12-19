@@ -58,7 +58,8 @@
 	let phpChanging = $state(false);
 	let phpError = $state<string | null>(null);
 
-	async function changePhp(minor: string) {
+	async function changePhp(el: HTMLSelectElement) {
+		const minor = el.value;
 		if (!d || minor === d.php) return;
 		phpChanging = true;
 		phpError = null;
@@ -66,6 +67,8 @@
 			await setSitePhp(d.name, minor);
 		} catch (e) {
 			phpError = errorMessage(e);
+			// Svelte does not write a value that did not change: put it back.
+			el.value = d.php;
 		}
 		phpChanging = false;
 		await load();
@@ -76,26 +79,31 @@
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
 
-	async function change(what: 'kind' | 'mariadb', f: () => Promise<void>) {
+	/** `undo` puts the control back when the change was refused: Svelte does
+	 * not write a value that did not change. */
+	async function change(what: 'kind' | 'mariadb', f: () => Promise<void>, undo: () => void) {
 		changing = what;
 		changeError = null;
 		try {
 			await f();
 		} catch (e) {
 			changeError = errorMessage(e);
+			undo();
 		}
 		changing = null;
 		await load();
 	}
-	function changeKind(kind: SiteKind) {
+	function changeKind(el: HTMLSelectElement) {
+		const kind = el.value as SiteKind;
 		if (!d || kind === d.kind) return;
-		const n = d.name;
-		void change('kind', () => setSiteKind(n, kind));
+		const { name: n, kind: was } = d;
+		void change('kind', () => setSiteKind(n, kind), () => (el.value = was));
 	}
-	function changeMariadb(on: boolean) {
+	function changeMariadb(el: HTMLInputElement) {
 		if (!d) return;
-		const n = d.name;
-		void change('mariadb', () => setSiteMariadb(n, on));
+		const { name: n, mariadb: was } = d;
+		const on = el.checked;
+		void change('mariadb', () => setSiteMariadb(n, on), () => (el.checked = was));
 	}
 
 	let tab = $state('All');
@@ -346,7 +354,7 @@
 							class="input"
 							value={d.kind}
 							disabled={!!changing}
-							onchange={(e) => changeKind(e.currentTarget.value as SiteKind)}
+							onchange={(e) => changeKind(e.currentTarget)}
 						>
 							{#each kindOptions() as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
 						</select>
@@ -366,7 +374,7 @@
 							class="input"
 							value={d.php}
 							disabled={phpChanging || phpList.length === 0}
-							onchange={(e) => changePhp(e.currentTarget.value)}
+							onchange={(e) => changePhp(e.currentTarget)}
 						>
 							{#if !phpList.includes(d.php)}<option value={d.php}>{d.php} (not installed)</option>{/if}
 							{#each phpList as v (v)}<option value={v}>{v}</option>{/each}
@@ -384,7 +392,7 @@
 									role="switch"
 									checked={d.mariadb}
 									disabled={!!changing}
-									onchange={(e) => changeMariadb(e.currentTarget.checked)}
+									onchange={(e) => changeMariadb(e.currentTarget)}
 								/>
 								Start MariaDB with this site
 							</label>

@@ -167,9 +167,9 @@ export type Inside = { isProject: boolean; projects: Inner[] };
 export const lookInside = (path: string) => invoke<Inside>('look_inside', { path });
 export const removeSite = (name: string) => invoke<void>('remove_site', { name });
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
-/** Returns the keys Restore left because the owner changed them. */
 export const setSiteKind = (name: string, kind: SiteKind) => invoke<void>('set_site_kind', { name, kind });
 export const setSiteMariadb = (name: string, on: boolean) => invoke<void>('set_site_mariadb', { name, on });
+/** Returns the keys Restore left because the owner changed them. */
 export const setEnvSwitch = (name: string, on: boolean) => invoke<string[]>('set_env_switch', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });

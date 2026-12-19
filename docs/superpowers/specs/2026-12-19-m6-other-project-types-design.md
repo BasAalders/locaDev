@@ -152,3 +152,18 @@ Open terminal here, Open in PhpStorm, Open folder, remove, the Dashboard rows an
 - WP-CLI download URL, version pin and checksum; whether `wp db import` reads `.sql.gz`.
 - How `wp` finds MariaDB's client on Windows for `db export/import/reset` (WP-CLI calls `mysql`/`mysqldump`; point it at MariaDB's `bin` via PATH in that process's environment).
 - The "starting" page for Node sites (nginx `error_page 502` to a static file is enough).
+
+## As built (M6a, 2026-12-19)
+
+M6a is built (plan `docs/superpowers/plans/2026-12-19-m6a-site-types-php-node.md`, rulings in `2026-12-19-m6a-rulings.md`). What the builder settled:
+
+- **Create commands** (checked with stdin closed and `CI=1`: no question, no install, no git):
+  - Next.js: `npx --yes create-next-app@latest <name> --yes --ts --use-npm --skip-install --disable-git` (16.5.3).
+  - Nuxt: `npx --yes nuxi@latest init <name> --packageManager npm --no-gitInit --no-install --template minimal` (nuxi 4.2.0; the template is fetched from GitHub).
+  - Vite: `npm create vite@latest <name> -- --template react-ts|vue-ts|svelte-ts --no-interactive --no-immediate` (create-vite 9.4.1).
+- **Port and host per framework**: every Node site gets `PORT=<port>`, `HOST=127.0.0.1`. Vite: `--port <port> --strictPort --host 127.0.0.1`. Nuxt: `--port <port> --host 127.0.0.1`. **Next.js: `-p <port> -H <name>.bas`**, not `127.0.0.1`: Next 16 refuses its dev resources and the live-reload connection from any page address other than its `-H` host or localhost. `<name>.bas` is `127.0.0.1` in the hosts block, so Next still listens on 127.0.0.1 only (checked). locaDev resolves the name first; if it is anything but 127.0.0.1 (another hosts line, a blocklist), Next gets `-H 127.0.0.1` instead: safe, but without live reload.
+- **Vite's host check**: `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=<name>.bas` works in Vite 8.4 (without it, Vite answers 403 to `Host: <name>.bas`). Nuxt 4.7 answers `Host: <name>.bas` as is.
+- **Starting page**: nginx turns 502/504 from the dev server into a 503 page that reloads every 2 s (checked with nginx 1.30).
+- A pre-M6 site whose folder is missing at start keeps no type (acts as PHP) and is detected at a later start, so a drive that is not ready at sign-in doesn't turn a Laravel site into a PHP site.
+- Share to phone is refused for Node and WordPress sites; the Share buttons are disabled with the reason.
+- The Logs tab (laravel.log) shows for Laravel sites only. A Node site keeps a PHP version: its terminal's `php` uses it.

@@ -14,7 +14,9 @@ export function kindOptions(): { value: SiteKind; label: string }[] {
 }
 
 /** Which kind-specific rows the details page shows. */
-export function detailRows(d: Pick<SiteDetails, 'kind' | 'env_found' | 'port' | 'framework'>): {
+export function detailRows(
+	d: Pick<SiteDetails, 'kind' | 'env_found' | 'port' | 'framework'> & { env_switch?: Pick<SiteDetails['env_switch'], 'on'> }
+): {
 	mariadbSwitch: boolean;
 	envSwitch: boolean;
 	portText: string | null;
@@ -24,7 +26,8 @@ export function detailRows(d: Pick<SiteDetails, 'kind' | 'env_found' | 'port' | 
 	return {
 		// A .env decides the services when there is one.
 		mariadbSwitch: d.kind === 'php' && !d.env_found,
-		envSwitch: d.kind === 'laravel',
+		// Laravel's keys; a switch left on elsewhere stays reachable so it can be turned off.
+		envSwitch: d.kind === 'laravel' || !!d.env_switch?.on,
 		portText: !node ? null : d.port === null ? 'Port: given when it is first turned on' : `Port ${d.port}`,
 		frameworkNote:
 			node && d.framework === 'unknown'
