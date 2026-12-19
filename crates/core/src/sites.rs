@@ -600,6 +600,11 @@ impl<E: Effects> Sites<E> {
             // The link dies before the site's own off steps.
             let _ = self.stop_share(name);
         }
+        let site = if on && site.kind() == SiteKind::Node {
+            self.node_port(site)?
+        } else {
+            site
+        };
         let file = self.vhost_file(name);
         let previous = std::fs::read_to_string(&file).ok();
         let ctx = self.ctx(&site);
@@ -631,6 +636,40 @@ impl<E: Effects> Sites<E> {
             self.finish_on(&site, restore)
         } else {
             self.finish_off(&site, restore)
+        }
+    }
+
+    /// A Node site about to turn on gets a free port; a new one is saved.
+    fn node_port(&mut self, site: Site) -> Result<Site, SiteError> {
+        let effects = &self.effects;
+        let Some(port) =
+            crate::nodeport::pick_port(&self.cfg, &site.name, |p| effects.port_free(p))
+        else {
+            return Err(SiteError::Other(format!(
+                "No free port between {} and {} for {}.bas.",
+                crate::nodeport::NODE_PORTS.start(),
+                crate::nodeport::NODE_PORTS.end(),
+                site.name
+            )));
+        };
+        if site.port == Some(port) {
+            return Ok(site);
+        }
+        let old = site.port;
+        self.set_site_port(&site.name, Some(port));
+        if let Err(e) = self.save() {
+            self.set_site_port(&site.name, old);
+            return Err(e.into());
+        }
+        Ok(Site {
+            port: Some(port),
+            ..site
+        })
+    }
+
+    fn set_site_port(&mut self, name: &str, port: Option<u16>) {
+        if let Some(s) = self.cfg.sites.iter_mut().find(|s| s.name == name) {
+            s.port = port;
         }
     }
 
@@ -1159,6 +1198,39 @@ mod tests {
         let site = t.sites.add(&p, None).unwrap();
         assert_eq!(site.kind, Some(SiteKind::Node));
         assert_eq!(saved(&t).sites[0].kind, Some(SiteKind::Node));
+    }
+
+    fn node_site(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"7"}}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn turning_a_node_site_on_saves_its_port() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        assert_eq!(saved(&t).sites[0].port, Some(3100));
+        assert_eq!(t.sites.cfg.sites[0].port, Some(3100));
+    }
+
+    #[test]
+    fn node_site_with_no_free_port_does_not_turn_on() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.busy_ports = crate::nodeport::NODE_PORTS.collect();
+        let e = t.sites.set_on("shop", true).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "No free port between 3100 and 3199 for shop.bas."
+        );
+        assert!(t.sites.on.is_empty());
     }
 
     #[test]

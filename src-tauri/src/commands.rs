@@ -352,7 +352,7 @@ pub async fn get_settings(app: AppHandle) -> SettingsView {
         use locadev_core::ports;
         let installed_php = crate::php::installed_php(&sites.dirs);
         let control_port = sites.cfg.settings.control_port;
-        let list = ports::port_list(&installed_php, control_port);
+        let list = ports::port_list(&installed_php, control_port, &sites.cfg.sites);
         let running: Vec<String> = sites
             .effects
             .running_pids()

@@ -28,7 +28,11 @@ pub struct PortInfo {
 
 /// Every port locaDev uses, with what it is for (Settings, design §6.14).
 /// Share's ports (47900–47999) are not listed: the page names the range.
-pub fn port_list(installed_php: &[String], control_port: u16) -> Vec<(u16, String)> {
+pub fn port_list(
+    installed_php: &[String],
+    control_port: u16,
+    sites: &[crate::config::Site],
+) -> Vec<(u16, String)> {
     let mut list: Vec<(u16, String)> = [
         (80, "Web server"),
         (443, "Web server"),
@@ -46,6 +50,11 @@ pub fn port_list(installed_php: &[String], control_port: u16) -> Vec<(u16, Strin
             list.push((p, format!("PHP {v} workers")));
         }
     }
+    for s in sites {
+        if let (crate::config::SiteKind::Node, Some(p)) = (s.kind(), s.port) {
+            list.push((p, format!("{}.bas (Node)", s.name)));
+        }
+    }
     list
 }
 
@@ -57,6 +66,10 @@ fn owner(port: u16, what: &str) -> Option<String> {
         "MariaDB" => "mariadb",
         "Meilisearch" => "meilisearch",
         "Mailpit (mail in)" | "Mailpit (inbox)" => "mailpit",
+        _ if what.ends_with(".bas (Node)") => {
+            let site = what.strip_suffix(".bas (Node)")?;
+            return Some(crate::devscript::dev_proc_name(site, "dev"));
+        }
         _ => {
             let v = what.strip_prefix("PHP ")?.strip_suffix(" workers")?;
             let i = crate::php::pool_ports(v, crate::php::WORKERS)
@@ -103,7 +116,7 @@ mod tests {
 
     #[test]
     fn list_has_web_services_control_and_pools() {
-        let list = port_list(&["8.4".to_string()], 47801);
+        let list = port_list(&["8.4".to_string()], 47801, &[]);
         let what = |p: u16| list.iter().find(|(q, _)| *q == p).map(|(_, w)| w.as_str());
         assert_eq!(what(80), Some("Web server"));
         assert_eq!(what(443), Some("Web server"));
@@ -119,8 +132,31 @@ mod tests {
     }
 
     #[test]
+    fn list_has_node_sites() {
+        use crate::config::{Site, SiteKind};
+        let mut node = Site::new("shop".into(), "C:/p/shop".into(), "8.4".into());
+        node.kind = Some(SiteKind::Node);
+        node.port = Some(3101);
+        let mut unported = node.clone();
+        unported.name = "new".into();
+        unported.port = None;
+        let mut php = Site::new("blog".into(), "C:/p/blog".into(), "8.4".into());
+        php.kind = Some(SiteKind::Php);
+        php.port = Some(3150);
+        let list = port_list(&[], 47801, &[node, unported, php]);
+        let node_rows: Vec<_> = list
+            .iter()
+            .filter(|(p, _)| (3100..=3199).contains(p))
+            .collect();
+        assert_eq!(node_rows, [&(3101, "shop.bas (Node)".to_string())]);
+        let infos = classify(list, &["site:shop:dev".to_string()], 47801, true, &[3101]);
+        let i = infos.iter().find(|i| i.port == 3101).unwrap();
+        assert_eq!(i.state, PortState::Ours);
+    }
+
+    #[test]
     fn classify_names_ours_free_and_taken() {
-        let list = port_list(&["8.4".to_string()], 47801);
+        let list = port_list(&["8.4".to_string()], 47801, &[]);
         let running = vec!["nginx".to_string(), "php-8.4-1".to_string()];
         let infos = classify(list, &running, 47801, true, &[80, 443, 3306, 9841, 47801]);
         let state = |p: u16| infos.iter().find(|i| i.port == p).unwrap().state;
@@ -131,7 +167,7 @@ mod tests {
         assert_eq!(state(9841), PortState::Ours);
         assert_eq!(state(9840), PortState::Free);
         assert_eq!(state(47801), PortState::Ours);
-        let infos = classify(port_list(&[], 47801), &[], 47801, false, &[47801]);
+        let infos = classify(port_list(&[], 47801, &[]), &[], 47801, false, &[47801]);
         assert_eq!(
             infos.iter().find(|i| i.port == 47801).unwrap().state,
             PortState::Taken
