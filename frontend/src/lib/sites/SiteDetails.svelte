@@ -22,6 +22,8 @@
 		installDeps,
 		phpVersions,
 		setSitePhp,
+		setSiteKind,
+		setSiteMariadb,
 		openFolder,
 		openInPhpStorm,
 		openTerminal,
@@ -30,8 +32,10 @@
 		siteDetails,
 		siteOutput,
 		type InstallWhich,
-		type SiteDetails
+		type SiteDetails,
+		type SiteKind
 	} from '$lib/api';
+	import { detailRows, kindOptions } from '$lib/sites/kind';
 	import { appendCapped, latest, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
@@ -67,6 +71,32 @@
 		await load();
 	}
 	let installing = $state<InstallWhich | null>(null);
+	// Type and the MariaDB switch: one change at a time; errors show under the card.
+	let changing = $state<'kind' | 'mariadb' | null>(null);
+	let changeError = $state<string | null>(null);
+	const rows = $derived(d ? detailRows(d) : null);
+
+	async function change(what: 'kind' | 'mariadb', f: () => Promise<void>) {
+		changing = what;
+		changeError = null;
+		try {
+			await f();
+		} catch (e) {
+			changeError = errorMessage(e);
+		}
+		changing = null;
+		await load();
+	}
+	function changeKind(kind: SiteKind) {
+		if (!d || kind === d.kind) return;
+		const n = d.name;
+		void change('kind', () => setSiteKind(n, kind));
+	}
+	function changeMariadb(on: boolean) {
+		if (!d) return;
+		const n = d.name;
+		void change('mariadb', () => setSiteMariadb(n, on));
+	}
 
 	let tab = $state('All');
 	let lines = $state<string[]>([]);
@@ -188,6 +218,7 @@
 			d = null;
 			error = null;
 			phpError = null;
+			changeError = null;
 			tab = 'All';
 			lines = [];
 			offsets = {};
@@ -292,7 +323,7 @@
 				{/if}
 				{#if d.missing_node_modules}
 					<div class="missing">
-						<span><code>node_modules</code> is missing, so Vite can't start.</span>
+						<span><code>node_modules</code> is missing, so {d.kind === 'node' ? 'the dev server' : 'Vite'} can't start.</span>
 						<Button size="sm" icon={Package} loading={installing === 'npm'} disabled={!!d.install?.running} onclick={() => install('npm')}>Install with npm</Button>
 					</div>
 				{/if}
@@ -308,6 +339,26 @@
 		<div class="card">
 			<div class="card-body">
 				<dl class="fi-kv">
+					<dt><label for="site-kind">Type</label></dt>
+					<dd class="php-pick">
+						<select
+							id="site-kind"
+							class="input"
+							value={d.kind}
+							disabled={!!changing}
+							onchange={(e) => changeKind(e.currentTarget.value as SiteKind)}
+						>
+							{#each kindOptions() as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+						</select>
+						{#if changing === 'kind'}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
+					</dd>
+					{#if rows?.portText}
+						<dt>Dev server</dt>
+						<dd>
+							<span>{rows.portText}{d.framework && d.framework !== 'unknown' ? ` · ${d.framework}` : ''}</span>
+							{#if rows.frameworkNote}<p class="muted small note">{rows.frameworkNote}</p>{/if}
+						</dd>
+					{/if}
 					<dt><label for="site-php">PHP</label></dt>
 					<dd class="php-pick">
 						<select
@@ -325,7 +376,26 @@
 					</dd>
 					<dt>Services</dt>
 					<dd class="chips">
-						{#if !d.env_found}
+						{#if rows?.mariadbSwitch}
+							<label class="switch-label">
+								<input
+									type="checkbox"
+									class="switch"
+									role="switch"
+									checked={d.mariadb}
+									disabled={!!changing}
+									onchange={(e) => changeMariadb(e.currentTarget.checked)}
+								/>
+								Start MariaDB with this site
+							</label>
+							{#each d.services as s (s.label)}
+								<Badge tone={s.running ? 'ok' : 'neutral'} dot>{s.label} {s.running ? 'running' : 'stopped'}</Badge>
+							{/each}
+						{:else if d.kind === 'wordpress'}
+							{#each d.services as s (s.label)}
+								<Badge tone={s.running ? 'ok' : 'neutral'} dot>{s.label} {s.running ? 'running' : 'stopped'}</Badge>
+							{/each}
+						{:else if !d.env_found}
 							<span class="muted">.env is missing: no services are started.</span>
 						{:else if d.services.length === 0}
 							<span class="muted">None needed</span>
@@ -366,8 +436,13 @@
 		{#if phpError}
 			<Alert tone="danger" title="PHP was not changed">{phpError}</Alert>
 		{/if}
+		{#if changeError}
+			<Alert tone="danger" title="The change was not made">{changeError}</Alert>
+		{/if}
 
-		<EnvSwitchCard site={d} onchange={() => void load()} />
+		{#if rows?.envSwitch}
+			<EnvSwitchCard site={d} onchange={() => void load()} />
+		{/if}
 
 		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
 
@@ -491,6 +566,9 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
+	}
+	.note {
+		margin: 4px 0 0;
 	}
 	.php-pick select {
 		width: auto;

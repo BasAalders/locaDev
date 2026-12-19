@@ -42,6 +42,7 @@
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import SiteCard from '$lib/sites/SiteCard.svelte';
+	import KindBadge from '$lib/sites/KindBadge.svelte';
 	import SiteDetails from '$lib/sites/SiteDetails.svelte';
 	import { pickSelected } from '$lib/sites/layout';
 	import InsideDialog from '$lib/sites/InsideDialog.svelte';
@@ -327,6 +328,7 @@
 					<button type="button" class="split-item" aria-current={site.name === selected ? 'true' : undefined} onclick={() => select(site.name)}>
 						<span class="dot" class:on={site.on} role="img" aria-label={site.on ? 'On' : 'Off'}></span>
 						<span class="split-name">{site.name}</span>
+						<KindBadge kind={site.kind} />
 						{#if site.share}<span class="split-badge">{site.share.state === 'on' ? 'shared' : site.share.state === 'starting' ? 'sharing…' : 'share stopped'}</span>{/if}
 					</button>
 				{/each}
@@ -452,6 +454,7 @@
 		outline-offset: -2px;
 	}
 	.split-name {
+		flex: 1;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;

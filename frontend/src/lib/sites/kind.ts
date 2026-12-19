@@ -1,0 +1,34 @@
+// A site's type (M6 design, "Site types") and what the details page shows for it.
+import type { SiteDetails, SiteKind } from '$lib/api';
+
+export const KIND_LABEL: Record<SiteKind, string> = {
+	laravel: 'Laravel',
+	php: 'PHP',
+	wordpress: 'WordPress',
+	node: 'Node'
+};
+
+/** The Type select's choices, in the spec's order. */
+export function kindOptions(): { value: SiteKind; label: string }[] {
+	return (['laravel', 'php', 'wordpress', 'node'] as const).map((value) => ({ value, label: KIND_LABEL[value] }));
+}
+
+/** Which kind-specific rows the details page shows. */
+export function detailRows(d: Pick<SiteDetails, 'kind' | 'env_found' | 'port' | 'framework'>): {
+	mariadbSwitch: boolean;
+	envSwitch: boolean;
+	portText: string | null;
+	frameworkNote: string | null;
+} {
+	const node = d.kind === 'node';
+	return {
+		// A .env decides the services when there is one.
+		mariadbSwitch: d.kind === 'php' && !d.env_found,
+		envSwitch: d.kind === 'laravel',
+		portText: !node ? null : d.port === null ? 'Port: given when it is first turned on' : `Port ${d.port}`,
+		frameworkNote:
+			node && d.framework === 'unknown'
+				? `locaDev passes PORT=${d.port ?? 3100} to npm run dev. If the page keeps saying "starting", set the port in the project's dev script.`
+				: null
+	};
+}

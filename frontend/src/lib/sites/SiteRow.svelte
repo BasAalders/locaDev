@@ -10,6 +10,7 @@
 	import type { SiteView } from '$lib/api';
 	import { switchLabel } from './sites';
 	import { canShare, shareLabel } from './share';
+	import KindBadge from './KindBadge.svelte';
 
 	interface Props {
 		site: SiteView;
@@ -44,6 +45,7 @@
 	<td>
 		<div class="site-name">
 			<a href="/site?name={encodeURIComponent(site.name)}" title="Details, processes and output of {site.name}">{site.name}</a>
+			<KindBadge kind={site.kind} />
 			{#each site.services as s (s)}<Badge tone="neutral">{s}</Badge>{/each}
 			{#if site.share}
 				<Badge tone={site.share.state === 'stopped' ? 'bad' : site.share.state === 'on' ? 'accent' : 'info'} dot>{shareLabel(site.share)}</Badge>

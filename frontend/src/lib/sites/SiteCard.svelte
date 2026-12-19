@@ -9,6 +9,7 @@
 	import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Badge from 'family-ui/ui/Badge.svelte';
+	import KindBadge from './KindBadge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
 	import type { SiteView } from '$lib/api';
 	import { switchLabel } from './sites';
@@ -57,14 +58,13 @@
 		<span class="sc-php">PHP {site.php}</span>
 	</div>
 
-	{#if site.services.length || site.share}
-		<div class="sc-tags">
-			{#each site.services as s (s)}<Badge tone="neutral">{s}</Badge>{/each}
-			{#if site.share}
-				<Badge tone={site.share.state === 'stopped' ? 'bad' : site.share.state === 'on' ? 'accent' : 'info'} dot>{shareLabel(site.share)}</Badge>
-			{/if}
-		</div>
-	{/if}
+	<div class="sc-tags">
+		<KindBadge kind={site.kind} />
+		{#each site.services as s (s)}<Badge tone="neutral">{s}</Badge>{/each}
+		{#if site.share}
+			<Badge tone={site.share.state === 'stopped' ? 'bad' : site.share.state === 'on' ? 'accent' : 'info'} dot>{shareLabel(site.share)}</Badge>
+		{/if}
+	</div>
 
 	<p class="sc-path mono" title={site.path}>{site.path}</p>
 

@@ -8,8 +8,10 @@ export function shareLabel(v: ShareView): string {
 }
 
 /** Share (or Share again) is offered: not while a share starts or runs, nor during an update. */
-export function canShare(site: Pick<SiteView, 'share'>, updating: boolean): boolean {
+export function canShare(site: Pick<SiteView, 'share' | 'kind'>, updating: boolean): boolean {
 	if (updating) return false;
+	// Not in M6 (M6 design, Non-goals); the core refuses it too.
+	if (site.kind === 'node' || site.kind === 'wordpress') return false;
 	return !site.share || site.share.state === 'stopped';
 }
 

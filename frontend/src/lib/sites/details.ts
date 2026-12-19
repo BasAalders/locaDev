@@ -6,7 +6,9 @@ export const MAX_LINES = 5000;
 
 /** All, one per process, Logs, and Install while or after an install. */
 export function tabs(d: SiteDetails): string[] {
-	const t = ['All', ...d.procs.map((p) => p.name), 'Logs'];
+	const t = ['All', ...d.procs.map((p) => p.name)];
+	// laravel.log: only Laravel sites have one.
+	if (d.kind === 'laravel') t.push('Logs');
 	if (d.install) t.push('Install');
 	return t;
 }

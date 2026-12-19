@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...
 
 const { addFolder, addFolders, addLabel, chooseAdd, errorMessage, suggestName, summary, switchLabel, ticked } = await import('../../src/lib/sites/sites');
 
-const site = (name: string, on = false) => ({ name, url: `https://${name}.bas`, path: `C:\\p\\${name}`, php: '8.4', on, services: [], share: null });
+const site = (name: string, on = false) => ({ name, url: `https://${name}.bas`, path: `C:\\p\\${name}`, php: '8.4', kind: 'php' as const, on, services: [], share: null });
 
 beforeEach(() => invoke.mockReset());
 

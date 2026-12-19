@@ -22,6 +22,11 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		install: null,
 		share: null,
 		env_switch: { env_found: true, on: false, changes: [], config_cached: false },
+		kind: 'laravel',
+		mariadb: false,
+		port: null,
+		framework: null,
+		share_blocked: null,
 		...over
 	};
 }
@@ -29,6 +34,9 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 describe('site details', () => {
 	it('tabs are All, each process, Logs', () => {
 		expect(tabs(details())).toEqual(['All', 'queue', 'vite', 'Logs']);
+		// Logs is laravel.log: only Laravel sites have one.
+		expect(tabs(details({ kind: 'node', procs: [{ name: 'dev', state: 'running', last_lines: [] }] }))).toEqual(['All', 'dev']);
+		expect(tabs(details({ kind: 'php', procs: [] }))).toEqual(['All']);
 	});
 
 	it('an install adds its tab, while and after it runs', () => {

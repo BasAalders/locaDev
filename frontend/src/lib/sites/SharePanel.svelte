@@ -140,6 +140,11 @@
 					<Button size="sm" icon={RefreshCw} disabled={updating} onclick={begin}>Share again</Button>
 				{/snippet}
 			</Alert>
+		{:else if site.share_blocked}
+			<div class="idle">
+				<p class="muted">{site.share_blocked}</p>
+				<Button variant="primary" icon={Smartphone} disabled title={site.share_blocked}>Share</Button>
+			</div>
 		{:else}
 			<div class="stack-14">
 			{#if error}

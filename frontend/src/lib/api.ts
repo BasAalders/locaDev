@@ -1,11 +1,15 @@
 // Typed wrappers around the Tauri commands (src-tauri/src/commands.rs).
 import { invoke } from '@tauri-apps/api/core';
 
+/** A site's type (M6). */
+export type SiteKind = 'laravel' | 'php' | 'wordpress' | 'node';
+
 export interface SiteView {
 	name: string;
 	url: string;
 	path: string;
 	php: string;
+	kind: SiteKind;
 	on: boolean;
 	/** Services its .env asks for: "MariaDB", "Meilisearch". */
 	services: string[];
@@ -64,6 +68,15 @@ export interface SiteDetails {
 	share: ShareView | null;
 	/** The .env switch (design §6.12). */
 	env_switch: EnvSwitch;
+	kind: SiteKind;
+	/** "Start MariaDB with this site". */
+	mariadb: boolean;
+	/** A Node site's dev server port; null until it first turns on. */
+	port: number | null;
+	/** A Node site's framework: "Next.js", "Nuxt", "Vite" or "unknown". */
+	framework: string | null;
+	/** Why Share is not offered for this site. */
+	share_blocked: string | null;
 }
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */
@@ -155,6 +168,8 @@ export const lookInside = (path: string) => invoke<Inside>('look_inside', { path
 export const removeSite = (name: string) => invoke<void>('remove_site', { name });
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 /** Returns the keys Restore left because the owner changed them. */
+export const setSiteKind = (name: string, kind: SiteKind) => invoke<void>('set_site_kind', { name, kind });
+export const setSiteMariadb = (name: string, on: boolean) => invoke<void>('set_site_mariadb', { name, on });
 export const setEnvSwitch = (name: string, on: boolean) => invoke<string[]>('set_env_switch', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
 export const openFolder = (name: string) => invoke<void>('open_folder', { name });

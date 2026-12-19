@@ -16,6 +16,7 @@ const site = (share: ShareView | null): SiteView => ({
 	url: 'https://shop.bas',
 	path: 'C:\\Sites\\shop',
 	php: '8.4',
+	kind: 'laravel',
 	on: true,
 	services: [],
 	share
