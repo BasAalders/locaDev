@@ -24,6 +24,8 @@ pub struct DevProc {
     pub name: String,
     pub program: Program,
     pub args: Vec<String>,
+    /// Extra environment for this process only (a Node site's port).
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,6 +76,79 @@ pub fn split_args(s: &str) -> Vec<String> {
     out
 }
 
+/// A Node project's framework, read from `package.json`'s dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framework {
+    Next,
+    Nuxt,
+    Vite,
+    Unknown,
+}
+
+impl Framework {
+    pub fn label(self) -> &'static str {
+        match self {
+            Framework::Next => "Next.js",
+            Framework::Nuxt => "Nuxt",
+            Framework::Vite => "Vite",
+            Framework::Unknown => "unknown",
+        }
+    }
+}
+
+/// Next wins over Nuxt over Vite (Nuxt and others bring Vite along).
+pub fn framework(package_json: &str) -> Framework {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(package_json) else {
+        return Framework::Unknown;
+    };
+    let has = |dep: &str| {
+        ["dependencies", "devDependencies"]
+            .iter()
+            .any(|k| v[*k].get(dep).is_some())
+    };
+    if has("next") {
+        Framework::Next
+    } else if has("nuxt") {
+        Framework::Nuxt
+    } else if has("vite") {
+        Framework::Vite
+    } else {
+        Framework::Unknown
+    }
+}
+
+/// A Node site's `npm run dev` on `port`, on 127.0.0.1 only (M6 design,
+/// "Node sites"). Frameworks that ignore `PORT`/`HOST` get their own flags.
+pub fn node_dev_proc(site: &Site, port: u16, fw: Framework) -> DevProc {
+    let port_s = port.to_string();
+    let host = "127.0.0.1";
+    let flags: Vec<&str> = match fw {
+        Framework::Vite => vec!["--port", &port_s, "--strictPort", "--host", host],
+        Framework::Next => vec!["-p", &port_s, "-H", host],
+        Framework::Nuxt => vec!["--port", &port_s, "--host", host],
+        Framework::Unknown => vec![],
+    };
+    let mut args = vec!["run".to_string(), "dev".to_string()];
+    if !flags.is_empty() {
+        args.push("--".into());
+        args.extend(flags.into_iter().map(String::from));
+    }
+    DevProc {
+        name: "dev".into(),
+        program: Program::Npm,
+        args,
+        env: vec![
+            ("PORT".into(), port_s.clone()),
+            ("HOST".into(), host.into()),
+            // Newer Vite refuses Host headers it does not know.
+            (
+                "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS".into(),
+                format!("{}.bas", site.name),
+            ),
+        ],
+    }
+}
+
 /// A site's dev process in the supervisor: `site:<site>:<proc>`.
 pub fn dev_proc_name(site: &str, proc: &str) -> String {
     format!("site:{site}:{proc}")
@@ -102,6 +177,7 @@ pub fn dev_spec(
     env.push(("APP_URL".into(), format!("https://{}.bas", site.name)));
     env.push(("VITE_DEV_SERVER_KEY".into(), path_str(key)));
     env.push(("VITE_DEV_SERVER_CERT".into(), path_str(cert)));
+    env.extend(p.env.iter().cloned());
     ProcSpec {
         name: dev_proc_name(&site.name, &p.name),
         exe,
@@ -283,6 +359,7 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
                 name,
                 program,
                 args: args.to_vec(),
+                env: vec![],
             });
         }
     }
@@ -295,6 +372,7 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
                 args: ["artisan", "queue:listen", "--tries=1"]
                     .map(String::from)
                     .to_vec(),
+                env: vec![],
             });
         }
         if has_npm_dev {
@@ -302,6 +380,7 @@ pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: boo
                 name: "vite".into(),
                 program: Program::Npm,
                 args: ["run", "dev"].map(String::from).to_vec(),
+                env: vec![],
             });
         }
         if had_script && !plan.procs.is_empty() {
@@ -335,6 +414,7 @@ fn artisan_dev_plan(has_artisan: bool, has_npm_dev: bool) -> DevPlan {
             args: ["artisan", "queue:listen", "--tries=1", "--timeout=0"]
                 .map(String::from)
                 .to_vec(),
+            env: vec![],
         });
     }
     if has_npm_dev {
@@ -342,6 +422,7 @@ fn artisan_dev_plan(has_artisan: bool, has_npm_dev: bool) -> DevPlan {
             name: "vite".into(),
             program: Program::Npm,
             args: ["run", "dev"].map(String::from).to_vec(),
+            env: vec![],
         });
     } else {
         plan.skipped
@@ -524,12 +605,14 @@ mod tests {
                         "queue:listen".into(),
                         "--tries=1".into(),
                         "--timeout=0".into()
-                    ]
+                    ],
+                    env: vec![],
                 },
                 DevProc {
                     name: "vite".into(),
                     program: Program::Npm,
-                    args: vec!["run".into(), "dev".into()]
+                    args: vec!["run".into(), "dev".into()],
+                    env: vec![],
                 }
             ]
         );
@@ -674,6 +757,7 @@ mod tests {
             name: "vite".into(),
             program: Program::Npm,
             args: vec!["run".into(), "dev".into()],
+            env: vec![],
         };
         let s = dev_spec(
             &d,
@@ -762,6 +846,7 @@ mod tests {
             name: "x".into(),
             program,
             args: vec!["a".into()],
+            env: vec![],
         };
         let spec = |p| {
             dev_spec(
@@ -808,6 +893,102 @@ mod tests {
         assert_eq!(n.args[1], "install");
         assert!(n.env.iter().any(|(k, _)| k == "PATH"));
         assert!(s.env.iter().any(|(k, _)| k == "PHPRC"));
+    }
+
+    #[test]
+    fn framework_from_dependencies() {
+        assert_eq!(
+            framework(r#"{"dependencies":{"next":"16"}}"#),
+            Framework::Next
+        );
+        assert_eq!(
+            framework(r#"{"devDependencies":{"nuxt":"4"}}"#),
+            Framework::Nuxt
+        );
+        assert_eq!(
+            framework(r#"{"devDependencies":{"vite":"7"}}"#),
+            Framework::Vite
+        );
+        assert_eq!(
+            framework(r#"{"dependencies":{"next":"16"},"devDependencies":{"vite":"7"}}"#),
+            Framework::Next
+        );
+        assert_eq!(framework(r#"{"dependencies":{}}"#), Framework::Unknown);
+        assert_eq!(framework("not json"), Framework::Unknown);
+    }
+
+    #[test]
+    fn node_dev_proc_sets_port_host_and_flags() {
+        let s = site();
+        let args = |fw| node_dev_proc(&s, 3100, fw).args;
+        assert_eq!(
+            args(Framework::Vite),
+            [
+                "run",
+                "dev",
+                "--",
+                "--port",
+                "3100",
+                "--strictPort",
+                "--host",
+                "127.0.0.1"
+            ]
+        );
+        assert_eq!(
+            args(Framework::Next),
+            ["run", "dev", "--", "-p", "3100", "-H", "127.0.0.1"]
+        );
+        assert_eq!(
+            args(Framework::Nuxt),
+            ["run", "dev", "--", "--port", "3100", "--host", "127.0.0.1"]
+        );
+        assert_eq!(args(Framework::Unknown), ["run", "dev"]);
+        for fw in [
+            Framework::Vite,
+            Framework::Next,
+            Framework::Nuxt,
+            Framework::Unknown,
+        ] {
+            let p = node_dev_proc(&s, 3100, fw);
+            assert_eq!(p.name, "dev");
+            assert_eq!(p.program, Program::Npm);
+            for kv in [
+                ("PORT", "3100"),
+                ("HOST", "127.0.0.1"),
+                ("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", "shop.bas"),
+            ] {
+                assert!(
+                    p.env.contains(&(kv.0.to_string(), kv.1.to_string())),
+                    "{fw:?} {kv:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dev_spec_adds_the_procs_own_env() {
+        let d = DataDirs::new("/data".into());
+        let p = DevProc {
+            name: "dev".into(),
+            program: Program::Npm,
+            args: vec![],
+            env: vec![("PORT".into(), "3100".into())],
+        };
+        let s = dev_spec(
+            &d,
+            &site(),
+            Path::new("c"),
+            Path::new("k"),
+            &p,
+            OsStr::new(""),
+        );
+        let path_at = s.env.iter().position(|(k, _)| k == "PATH").unwrap();
+        let port_at = s
+            .env
+            .iter()
+            .position(|(k, v)| k == "PORT" && v == "3100")
+            .unwrap();
+        assert!(port_at > path_at);
     }
 
     #[test]

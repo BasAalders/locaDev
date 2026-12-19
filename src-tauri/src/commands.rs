@@ -185,6 +185,7 @@ mod tests {
             name: n.into(),
             program: Program::Php,
             args: vec![],
+            env: vec![],
         };
         DevPlan {
             procs: vec![p("queue"), p("vite"), p("reverb")],
@@ -508,7 +509,7 @@ pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
                 path: s.path.display().to_string(),
                 php: s.php.clone(),
                 on: sites.on.contains(&s.name),
-                services: inspect(&s.path)
+                services: inspect(s)
                     .needs
                     .services
                     .iter()
@@ -525,7 +526,7 @@ pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
 pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, String> {
     read_sites(app, move |state, sites| {
         let site = sites.cfg.site(&name).ok_or("there is no such site")?;
-        let info = inspect(&site.path);
+        let info = inspect(site);
         let status = sites.effects.sup.status();
         let running = |n: &str| {
             status
@@ -577,7 +578,7 @@ pub async fn site_output(
 ) -> Result<OutputChunk, String> {
     let path = read_sites(app, move |_, sites| {
         let site = sites.cfg.site(&name).ok_or("there is no such site")?;
-        tab_path(&sites.dirs, site, &inspect(&site.path).dev, &tab)
+        tab_path(&sites.dirs, site, &inspect(site).dev, &tab)
     })
     .await?;
     tauri::async_runtime::spawn_blocking(move || {

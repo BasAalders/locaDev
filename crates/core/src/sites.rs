@@ -638,7 +638,7 @@ impl<E: Effects> Sites<E> {
     /// reload, then the dev processes. A failure before the reload undoes
     /// what this call started and restores the vhost.
     fn finish_on(&mut self, site: &Site, restore: impl Fn(&Self)) -> Result<(), SiteError> {
-        let info = inspect(&site.path);
+        let info = inspect(site);
         let mut after_on = self.on.clone();
         after_on.insert(site.name.clone());
         let mut after_needs = self.needs.clone();

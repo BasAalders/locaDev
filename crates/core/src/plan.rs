@@ -1,6 +1,6 @@
 //! What should be running, worked out from the config and which sites are on.
 
-use crate::config::Config;
+use crate::config::{Config, SiteKind};
 use crate::services::Service;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,10 @@ pub fn desired(
     let mut d = Desired::default();
     for site in cfg.sites.iter().filter(|s| on.contains(&s.name)) {
         d.on.insert(site.name.clone());
-        d.pools.insert(site.php.clone());
+        // A Node site is served by its own dev server, not PHP.
+        if site.kind() != SiteKind::Node {
+            d.pools.insert(site.php.clone());
+        }
         if let Some(n) = needs.get(&site.name) {
             d.services.extend(n.iter().copied());
         }
@@ -113,6 +116,19 @@ mod tests {
     fn two_sites_same_php_one_pool() {
         let d = desired(&cfg(), &set(&["shop", "blog"]), &BTreeMap::new());
         assert_eq!(d.pools, set(&["8.4"]));
+    }
+
+    #[test]
+    fn node_sites_need_no_php_pool() {
+        use crate::config::SiteKind;
+        let mut c = cfg();
+        c.sites[0].kind = Some(SiteKind::Node);
+        c.sites[2].kind = Some(SiteKind::Php);
+        let d = desired(&c, &set(&["shop"]), &BTreeMap::new());
+        assert!(d.pools.is_empty());
+        assert_eq!(d.on, set(&["shop"]));
+        let d = desired(&c, &set(&["old"]), &BTreeMap::new());
+        assert_eq!(d.pools, set(&["8.3"]));
     }
 
     #[test]
