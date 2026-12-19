@@ -157,6 +157,9 @@ mod tests {
             path: path.into(),
             php: php.into(),
             token: "t".into(),
+            kind: None,
+            mariadb: false,
+            port: None,
         }
     }
 

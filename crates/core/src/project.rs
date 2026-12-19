@@ -1,6 +1,7 @@
 //! What locaDev reads from a project folder (never writes): its `.env`,
 //! its dev script, and whether `vendor`/`node_modules` are there.
 
+use crate::config::SiteKind;
 use crate::devscript::{DevPlan, dev_plan};
 use crate::env::read_env;
 use crate::services::{Needs, needs};
@@ -13,6 +14,25 @@ pub struct SiteInfo {
     pub dev: DevPlan,
     pub missing_vendor: bool,
     pub missing_node_modules: bool,
+}
+
+/// Guesses a folder's kind (M6 design, first match wins). A folder that is
+/// not there is PHP.
+pub fn detect_kind(path: &Path) -> SiteKind {
+    if path.join("artisan").is_file() {
+        return SiteKind::Laravel;
+    }
+    if path.join("wp-config.php").is_file() || path.join("wp-load.php").is_file() {
+        return SiteKind::WordPress;
+    }
+    let npm_dev = std::fs::read_to_string(path.join("package.json"))
+        .ok()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
+        .is_some_and(|v| v["scripts"]["dev"].is_string());
+    if npm_dev && !path.join("composer.json").is_file() && !path.join("index.php").is_file() {
+        return SiteKind::Node;
+    }
+    SiteKind::Php
 }
 
 pub fn inspect(path: &Path) -> SiteInfo {
@@ -38,6 +58,7 @@ pub fn inspect(path: &Path) -> SiteInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SiteKind;
     use crate::services::Service;
     use std::collections::BTreeSet;
 
@@ -58,6 +79,35 @@ mod tests {
         std::fs::create_dir(p.join("node_modules")).unwrap();
         let i = inspect(p);
         assert!(!i.missing_vendor && !i.missing_node_modules);
+    }
+
+    #[test]
+    fn detect_kind_follows_the_spec_order() {
+        let dev = r#"{"scripts":{"dev":"vite"}}"#;
+        let cases: &[(&[(&str, &str)], SiteKind)] = &[
+            (&[("artisan", ""), ("wp-config.php", "")], SiteKind::Laravel),
+            (&[("wp-load.php", "")], SiteKind::WordPress),
+            (&[("package.json", dev)], SiteKind::Node),
+            (&[("package.json", dev), ("index.php", "")], SiteKind::Php),
+            (
+                &[("package.json", dev), ("composer.json", "{}")],
+                SiteKind::Php,
+            ),
+            (&[("package.json", r#"{"scripts":{}}"#)], SiteKind::Php),
+            (&[("package.json", "not json")], SiteKind::Php),
+            (&[], SiteKind::Php),
+            (&[("site/wp-config.php", "")], SiteKind::Php),
+        ];
+        for (files, want) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            for (f, text) in *files {
+                let p = dir.path().join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            assert_eq!(detect_kind(dir.path()), *want, "{files:?}");
+        }
+        assert_eq!(detect_kind(Path::new("/no/such/folder")), SiteKind::Php);
     }
 
     #[test]

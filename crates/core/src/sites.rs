@@ -2,7 +2,7 @@
 //! hosts helper, mkcert, nginx, the PHP pools) goes through `Effects`, so the
 //! order of steps and every rollback is tested here on any OS.
 
-use crate::config::{Config, Site};
+use crate::config::{Config, Site, SiteKind};
 use crate::devscript::DevProc;
 use crate::envswitch;
 use crate::names::{NameError, site_name_from_folder, unique_name};
@@ -10,7 +10,7 @@ use crate::nginx::{self, SiteCtx};
 use crate::paths::DataDirs;
 use crate::php;
 use crate::plan;
-use crate::project::inspect;
+use crate::project::{detect_kind, inspect};
 use crate::services::{DbNeed, Service};
 use crate::share::{SHARE_PORTS, ShareCtx, link_host, render_share, vite_origin};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,7 +134,13 @@ impl<E: Effects> Sites<E> {
     /// Loads the config and writes every site's vhost as **off** (every site
     /// starts off, design §5.2).
     pub fn start(dirs: DataDirs, effects: E) -> Result<Self, String> {
-        let cfg = Config::load(&dirs.config_file()).map_err(|e| e.to_string())?;
+        let mut cfg = Config::load(&dirs.config_file()).map_err(|e| e.to_string())?;
+        // Sites saved before M6 have no kind: detected once, then saved.
+        let mut detected = false;
+        for site in cfg.sites.iter_mut().filter(|s| s.kind.is_none()) {
+            site.kind = Some(detect_kind(&site.path));
+            detected = true;
+        }
         let sites = Sites {
             dirs,
             cfg,
@@ -146,6 +152,9 @@ impl<E: Effects> Sites<E> {
             share_attempts: 0,
             effects,
         };
+        if detected {
+            sites.save()?;
+        }
         std::fs::create_dir_all(sites.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
         // Shares end when locaDev ends: their nginx files go too.
         if let Ok(entries) = std::fs::read_dir(sites.dirs.nginx_sites()) {
@@ -280,17 +289,24 @@ impl<E: Effects> Sites<E> {
         Ok(site)
     }
 
-    /// Adds several folders (dropped together) with one hosts change, so one
-    /// Windows prompt. Results are in the folders' order. A folder whose name
-    /// is taken or unusable is skipped with its error; the rest go ahead.
-    /// Adds a site New Laravel site made, as an off site with its own PHP.
-    pub fn add_new(&mut self, folder: &Path, name: &str, php: &str) -> Result<Site, SiteError> {
-        let site = self.prepare(folder, Some(name), &[], php)?;
+    /// Adds a site New site made, as an off site with its own PHP and kind.
+    pub fn add_new(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        php: &str,
+        kind: SiteKind,
+    ) -> Result<Site, SiteError> {
+        let mut site = self.prepare(folder, Some(name), &[], php)?;
+        site.kind = Some(kind);
         self.commit(std::slice::from_ref(&site))
             .map_err(SiteError::Other)?;
         Ok(site)
     }
 
+    /// Adds several folders (dropped together) with one hosts change, so one
+    /// Windows prompt. Results are in the folders' order. A folder whose name
+    /// is taken or unusable is skipped with its error; the rest go ahead.
     pub fn add_many(&mut self, folders: &[PathBuf]) -> Vec<Result<String, SiteError>> {
         let mut ready: Vec<Site> = Vec::new();
         let mut results: Vec<Result<String, SiteError>> = Vec::new();
@@ -352,7 +368,8 @@ impl<E: Effects> Sites<E> {
         if also_taken.contains(&name) {
             return Err(SiteError::Name(NameError::Taken(name)));
         }
-        let site = Site::new(name.clone(), folder.to_path_buf(), php.to_string());
+        let mut site = Site::new(name.clone(), folder.to_path_buf(), php.to_string());
+        site.kind = Some(detect_kind(folder));
         let (cert, key) = self.cert_files(&name);
         let checked = self
             .effects
@@ -878,6 +895,7 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
 mod tests {
     use super::*;
 
+    use crate::config::SiteKind;
     use crate::devscript::DevProc;
     use crate::services::{DbNeed, Service, proc_name};
 
@@ -1103,12 +1121,53 @@ mod tests {
     }
 
     #[test]
+    fn start_detects_kinds_once_and_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lara = tmp.path().join("lara");
+        laravel(&lara, None);
+        let gone = tmp.path().join("gone");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        let mut cfg = Config::default();
+        cfg.sites.push(Site::new("lara".into(), lara, "8.4".into()));
+        cfg.sites.push(Site::new("gone".into(), gone, "8.4".into()));
+        cfg.save(&dirs.config_file()).unwrap();
+        let sites = Sites::start(dirs.clone(), Fake::default()).unwrap();
+        assert_eq!(sites.cfg.sites[0].kind, Some(SiteKind::Laravel));
+        let text = std::fs::read_to_string(dirs.config_file()).unwrap();
+        assert!(text.contains("\"kind\": \"laravel\""), "{text}");
+        assert!(text.contains("\"kind\": \"php\""), "{text}");
+        drop(sites);
+        let before = std::fs::metadata(dirs.config_file())
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _again = Sites::start(dirs.clone(), Fake::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(dirs.config_file()).unwrap(), text);
+        let after = std::fs::metadata(dirs.config_file())
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after, "a second start saves nothing");
+    }
+
+    #[test]
+    fn add_sets_the_detected_kind() {
+        let mut t = setup();
+        let p = t.projects.join("shop");
+        std::fs::write(p.join("package.json"), r#"{"scripts":{"dev":"next dev"}}"#).unwrap();
+        let site = t.sites.add(&p, None).unwrap();
+        assert_eq!(site.kind, Some(SiteKind::Node));
+        assert_eq!(saved(&t).sites[0].kind, Some(SiteKind::Node));
+    }
+
+    #[test]
     fn add_new_uses_the_chosen_php() {
         let mut t = setup();
         laravel(&t.projects.join("shop"), None);
         let site = t
             .sites
-            .add_new(&t.projects.join("shop"), "shop", "8.3")
+            .add_new(&t.projects.join("shop"), "shop", "8.3", SiteKind::Laravel)
             .unwrap();
         assert_eq!(site.php, "8.3");
         assert_eq!(t.sites.cfg.site("shop").unwrap().php, "8.3");

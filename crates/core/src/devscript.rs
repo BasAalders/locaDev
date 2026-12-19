@@ -657,6 +657,9 @@ mod tests {
             path: PathBuf::from("/sites/shop"),
             php: "8.4".into(),
             token: "t".into(),
+            kind: None,
+            mariadb: false,
+            port: None,
         }
     }
 

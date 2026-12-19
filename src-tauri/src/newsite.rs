@@ -4,6 +4,7 @@
 
 use crate::AppState;
 use crate::commands::OutputChunk;
+use locadev_core::config::SiteKind;
 use locadev_core::devscript::tool_spec;
 use locadev_core::gate::Work;
 use locadev_core::logtail::read_from;
@@ -353,7 +354,7 @@ impl NewSiteEffects for RealNewSite {
     fn add_site(&mut self, t: &Target, php: &str) -> Result<(), String> {
         let (added, err) = self.with_sites(|s| {
             let r = s
-                .add_new(&t.folder, &t.name, php)
+                .add_new(&t.folder, &t.name, php, SiteKind::Laravel)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
             add_outcome(r, s.cfg.site(&t.name).is_some())
@@ -587,7 +588,7 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
         let (added, err) = {
             let mut sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
             let r = sites
-                .add_new(&target.folder, &target.name, &php)
+                .add_new(&target.folder, &target.name, &php, SiteKind::Laravel)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
             add_outcome(r, sites.cfg.site(&target.name).is_some())

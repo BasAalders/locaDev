@@ -569,6 +569,9 @@ mod tests {
             path: dir.join("shop"),
             php: "8.4".into(),
             token: "t".into(),
+            kind: None,
+            mariadb: false,
+            port: None,
         }
     }
 

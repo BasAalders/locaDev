@@ -3,6 +3,27 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// What kind of project a site is (M6 design, "Site types").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteKind {
+    Laravel,
+    Php,
+    WordPress,
+    Node,
+}
+
+impl SiteKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            SiteKind::Laravel => "Laravel",
+            SiteKind::Php => "PHP",
+            SiteKind::WordPress => "WordPress",
+            SiteKind::Node => "Node",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
     pub name: String,
@@ -10,6 +31,15 @@ pub struct Site {
     pub php: String,
     /// Random secret for the "this site is off" page's Turn on button (design §7).
     pub token: String,
+    /// `None` only for a site saved before M6, until `Sites::start` detects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SiteKind>,
+    /// "Start MariaDB with this site" (PHP sites without a `.env`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mariadb: bool,
+    /// A Node site's dev server port (3100-3199), kept between runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 impl Site {
@@ -22,7 +52,14 @@ impl Site {
             path,
             php,
             token,
+            kind: None,
+            mariadb: false,
+            port: None,
         }
+    }
+
+    pub fn kind(&self) -> SiteKind {
+        self.kind.unwrap_or(SiteKind::Php)
     }
 }
 
@@ -123,6 +160,39 @@ mod tests {
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p).unwrap(), c);
         assert!(!dir.path().join("config.json.tmp").exists());
+    }
+
+    #[test]
+    fn pre_m6_site_loads_without_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        std::fs::write(
+            &p,
+            r#"{"sites":[{"name":"a","path":"C:/a","php":"8.4","token":"t"}]}"#,
+        )
+        .unwrap();
+        let c = Config::load(&p).unwrap();
+        let s = &c.sites[0];
+        assert_eq!(s.kind, None);
+        assert!(!s.mariadb);
+        assert_eq!(s.port, None);
+        c.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        for key in ["\"kind\"", "\"mariadb\"", "\"port\""] {
+            assert!(!text.contains(key), "{key} written: {text}");
+        }
+    }
+
+    #[test]
+    fn kind_roundtrips_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&SiteKind::WordPress).unwrap(),
+            "\"wordpress\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SiteKind>("\"node\"").unwrap(),
+            SiteKind::Node
+        );
     }
 
     #[test]
