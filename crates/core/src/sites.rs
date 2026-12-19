@@ -187,6 +187,11 @@ impl<E: Effects> Sites<E> {
         )
         .map_err(io("write the off page"))?;
         std::fs::write(
+            self.starting_page_file(&site.name),
+            nginx::render_starting_page(&site.name),
+        )
+        .map_err(io("write the starting page"))?;
+        std::fs::write(
             self.vhost_file(&site.name),
             nginx::render_site_off(&self.ctx(site)),
         )
@@ -195,7 +200,13 @@ impl<E: Effects> Sites<E> {
 
     fn delete_files(&self, name: &str) {
         let (cert, key) = self.cert_files(name);
-        for f in [self.vhost_file(name), self.off_page_file(name), cert, key] {
+        for f in [
+            self.vhost_file(name),
+            self.off_page_file(name),
+            self.starting_page_file(name),
+            cert,
+            key,
+        ] {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -256,6 +267,12 @@ impl<E: Effects> Sites<E> {
         self.dirs.nginx_sites().join(format!("{name}.off.html"))
     }
 
+    pub fn starting_page_file(&self, name: &str) -> PathBuf {
+        self.dirs
+            .nginx_sites()
+            .join(format!("{name}.starting.html"))
+    }
+
     pub fn cert_files(&self, name: &str) -> (PathBuf, PathBuf) {
         let c = self.dirs.certs();
         (
@@ -276,6 +293,13 @@ impl<E: Effects> Sites<E> {
             control_port: self.cfg.settings.control_port,
             token: site.token.clone(),
             off_page: self.off_page_file(&site.name),
+            serve: match site.kind() {
+                SiteKind::Node => nginx::Serve::Node {
+                    port: site.port.unwrap_or(*crate::nodeport::NODE_PORTS.start()),
+                },
+                _ => nginx::Serve::Php,
+            },
+            starting_page: self.starting_page_file(&site.name),
         }
     }
 
@@ -1231,6 +1255,49 @@ mod tests {
             "No free port between 3100 and 3199 for shop.bas."
         );
         assert!(t.sites.on.is_empty());
+    }
+
+    #[test]
+    fn node_vhost_uses_the_saved_port() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.busy_ports = vec![3100];
+        t.sites.set_on("shop", true).unwrap();
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(conf.contains("proxy_pass http://127.0.0.1:3101;"), "{conf}");
+        assert_eq!(saved(&t).sites[0].port, Some(3101));
+        assert!(
+            !t.sites
+                .effects
+                .calls
+                .iter()
+                .any(|c| c.starts_with("start 8."))
+        );
+    }
+
+    #[test]
+    fn node_site_without_node_modules_reports_and_shows_install() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.dev_errors = vec!["dev: npm run dev ended at once".into()];
+        t.sites.set_on("shop", true).unwrap();
+        assert!(t.sites.on.contains("shop"));
+        assert!(!t.sites.dev_errors["shop"].is_empty());
+        assert!(t.sites.effects.calls.contains(&"dev shop dev".to_string()));
+        assert!(inspect(&t.sites.cfg.sites[0]).missing_node_modules);
+    }
+
+    #[test]
+    fn starting_page_written_and_removed_with_the_site() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let page = t.sites.starting_page_file("shop");
+        assert!(page.ends_with("shop.starting.html"));
+        assert!(std::fs::read_to_string(&page).unwrap().contains("shop.bas"));
+        t.sites.remove("shop").unwrap();
+        assert!(!page.exists());
     }
 
     #[test]

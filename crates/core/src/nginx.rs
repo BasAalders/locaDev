@@ -12,12 +12,24 @@ pub struct SiteCtx {
     pub token: String,
     /// Where the site's rendered off page is written (served while the site is off).
     pub off_page: PathBuf,
+    pub serve: Serve,
+    /// Served while a Node site's dev server is not answering yet.
+    pub starting_page: PathBuf,
+}
+
+/// What answers an on site: PHP, or a Node dev server on `port`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve {
+    Php,
+    Node { port: u16 },
 }
 
 const MAIN: &str = include_str!("../templates/main.conf");
 const SITE_ON: &str = include_str!("../templates/site-on.conf");
 const SITE_OFF: &str = include_str!("../templates/site-off.conf");
 const OFF_PAGE: &str = include_str!("../templates/off.html");
+const SITE_NODE: &str = include_str!("../templates/site-node.conf");
+const STARTING_PAGE: &str = include_str!("../templates/starting.html");
 
 /// A path for nginx: forward slashes, double-quoted.
 pub(crate) fn q(p: &Path) -> String {
@@ -61,6 +73,18 @@ pub fn render_main(mime_types: &Path, sites_dir: &Path) -> String {
 }
 
 pub fn render_site_on(s: &SiteCtx) -> String {
+    if let Serve::Node { port } = s.serve {
+        return fill(
+            SITE_NODE,
+            &[
+                ("cert", &q(&s.cert)),
+                ("key", &q(&s.key)),
+                ("port", &port.to_string()),
+                ("starting_page", &q(&s.starting_page)),
+                ("name", &s.name),
+            ],
+        );
+    }
     let servers: String = s
         .php_ports
         .iter()
@@ -98,6 +122,10 @@ pub fn render_off_page(name: &str, token: &str) -> String {
     )
 }
 
+pub fn render_starting_page(name: &str) -> String {
+    fill(STARTING_PAGE, &[("name", &html_escape(name))])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,7 +140,58 @@ mod tests {
             control_port: 47801,
             token: "0123456789abcdef0123456789abcdef".into(),
             off_page: PathBuf::from(r"C:\Users\b\AppData\Local\locaDev\nginx\sites\shop.off.html"),
+            serve: Serve::Php,
+            starting_page: PathBuf::from(
+                r"C:\Users\b\AppData\Local\locaDev\nginx\sites\shop.starting.html",
+            ),
         }
+    }
+
+    #[test]
+    fn site_node_proxies_with_websockets() {
+        let c = render_site_on(&SiteCtx {
+            serve: Serve::Node { port: 3100 },
+            ..ctx()
+        });
+        for want in [
+            "listen 127.0.0.1:443 ssl;",
+            "server_name shop.bas;",
+            "return 301 https://$host$request_uri;",
+            "proxy_pass http://127.0.0.1:3100;",
+            "proxy_set_header Host $host;",
+            "proxy_set_header X-Forwarded-Proto https;",
+            "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+            "proxy_http_version 1.1;",
+            "proxy_set_header Upgrade $http_upgrade;",
+            "proxy_set_header Connection $connection_upgrade;",
+            "proxy_read_timeout 3600;",
+            "error_page 502 504 =503 /__locadev/starting;",
+            r#"alias "C:/Users/b/AppData/Local/locaDev/nginx/sites/shop.starting.html";"#,
+        ] {
+            assert!(c.contains(want), "missing {want}:\n{c}");
+        }
+        assert!(!c.contains("fastcgi_pass"));
+        assert!(!c.contains("upstream php_"));
+        assert!(!c.contains("{{"));
+    }
+
+    #[test]
+    fn main_maps_connection_upgrade() {
+        let m = render_main(Path::new("m"), Path::new("s"));
+        assert_eq!(
+            m.matches("map $http_upgrade $connection_upgrade {").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn starting_page_refreshes_and_escapes() {
+        let p = render_starting_page("a<b");
+        assert!(p.contains("a&lt;b"));
+        assert!(!p.contains("a<b"));
+        assert!(p.contains(r#"http-equiv="refresh" content="2""#));
+        assert!(!p.contains("{{"));
+        assert!(p.contains("--accent:#E7B54A"));
     }
 
     #[test]
