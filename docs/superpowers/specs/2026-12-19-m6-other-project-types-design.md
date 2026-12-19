@@ -24,7 +24,7 @@ The owner wants to drop Herd/Laragon entirely: every local project, not only Lar
 
 ## Anti-goals
 
-- locaDev changes files in an **existing** project behind the owner's back (main spec §3). Allowed: files of projects locaDev creates, and the database import the owner starts.
+- locaDev changes files in an **existing** project behind the owner's back (main spec §3). Allowed: files of projects locaDev creates, and the database import the owner starts (which may also fix the address in `wp-config.php`, after a backup copy; see Bring in a database).
 - A WordPress import that silently breaks the site's settings (a plain text replace breaks WordPress's packed settings; that is why the address change goes through WP-CLI).
 - Anything listening beyond `127.0.0.1`, or a command built as a shell string.
 
@@ -122,6 +122,8 @@ Bring in a database — blog.bas
   Old address     [ https://www.myblog.nl   ]   (read from the file; can be edited)
   New address     https://blog.bas
   ⚠ This replaces everything in the database "blog".
+  ⚠ wp-config.php sets the address to https://www.myblog.nl
+    [✓] Change it to https://blog.bas (a backup copy is kept)
                                    [Cancel]  [Bring in]
 ```
 
@@ -129,6 +131,7 @@ Bring in a database — blog.bas
 - **Old address**: read from the file's `siteurl`/`home` row in the `options` table *(my call; empty if not found, the owner types it)*.
 - Steps: **Backup** (`wp db export` of the current database into `<data>\backups\<site>-<time>.sql` *(my call)*) · **Load** (`wp db reset --yes` then `wp db import <file>`) · **Change address** (`wp search-replace <old> https://<name>.bas --all-tables-with-prefix --skip-columns=guid`; also the `http://` form of the old address) · **Flush** (`wp cache flush`, `wp rewrite flush`).
 - The table prefix comes from `wp-config.php` (`$table_prefix`); if the file uses another prefix the step stops with a plain message naming both *(my call: no prefix rewriting in M6)*.
+- **Address in wp-config.php** (owner's pick: change it, with a backup): locaDev reads `wp-config.php` for `WP_HOME`, `WP_SITEURL` and `COOKIE_DOMAIN` set to anything other than `https://<name>.bas` (and notes `FORCE_SSL_ADMIN`, which is harmless here since sites are https). If found, the dialog shows them with a **Change it** box, on by default. On Bring in, before the Load step, `wp-config.php` is copied to `<data>\backups\<site>-wp-config-<time>.php`, then `wp config set WP_HOME https://<name>.bas` (and `WP_SITEURL`) are run; `COOKIE_DOMAIN` is removed with `wp config delete` *(my call)*. Nothing else in the file is touched. The details page also shows the warning with a **Fix address…** button that does the same, for a copied site whose database is already in place. **Put the old database back** also puts the old `wp-config.php` back.
 - On failure after Load: the backup is offered back (**Put the old database back**) *(my call)*.
 - The database loaded into is the one `wp-config.php` names (made locally as above). If `DB_HOST` is another server, Bring in is refused with that reason *(my call)*.
 
