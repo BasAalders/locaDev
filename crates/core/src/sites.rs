@@ -104,6 +104,23 @@ impl From<String> for SiteError {
     }
 }
 
+/// Why `change_and_restart` failed: before the change was saved (nothing
+/// changed), or after it (the site is changed but did not turn on again).
+enum Restart {
+    Before(SiteError),
+    After(SiteError),
+}
+
+/// Share to phone is for PHP and Laravel sites in M6 (M6 design, Non-goals).
+pub fn share_allowed(kind: SiteKind) -> Result<(), String> {
+    match kind {
+        SiteKind::Node | SiteKind::WordPress => {
+            Err("Share to phone is not available for Node and WordPress sites yet.".into())
+        }
+        SiteKind::Laravel | SiteKind::Php => Ok(()),
+    }
+}
+
 /// Work that is not a site but keeps a service running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Holder {
@@ -487,6 +504,13 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        // Its keys are Laravel's (M6 design). Turning it off stays possible
+        // for any site, so a `.env` is never stuck pointed at locaDev.
+        if on && site.kind() != SiteKind::Laravel {
+            return Err(SiteError::Other(
+                "Use locaDev's services is for Laravel sites only.".into(),
+            ));
+        }
         if envswitch::is_on(&self.dirs, &site) == on {
             return Ok(Vec::new());
         }
@@ -564,6 +588,78 @@ impl<E: Effects> Sites<E> {
             return Err(SiteError::Other(format!(
                 "{name} now uses PHP {minor}, but did not start again: {e}"
             )));
+        }
+        Ok(())
+    }
+
+    /// Changes a site's type (the details page's Change type). An on site
+    /// restarts as the new type. A Laravel site whose `.env` points at
+    /// locaDev must have that switch off first, so its `.env` is never left
+    /// changed under a type that has no switch.
+    pub fn set_kind(&mut self, name: &str, kind: SiteKind) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name).cloned() else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.kind() == kind && site.kind.is_some() {
+            return Ok(());
+        }
+        if envswitch::is_on(&self.dirs, &site) {
+            return Err(SiteError::Other(format!(
+                "Turn off \"Use locaDev's services\" for {name}.bas first."
+            )));
+        }
+        self.change_and_restart(name, |s| s.kind = Some(kind))
+            .map_err(|e| self.not_restarted(name, &format!("is now a {} site", kind.label()), e))
+    }
+
+    /// "Start MariaDB with this site" (PHP sites without a `.env`).
+    pub fn set_mariadb(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name) else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.mariadb == on {
+            return Ok(());
+        }
+        self.change_and_restart(name, |s| s.mariadb = on)
+            .map_err(|e| self.not_restarted(name, "was changed", e))
+    }
+
+    fn not_restarted(&self, name: &str, what: &str, e: Restart) -> SiteError {
+        match e {
+            Restart::Before(e) => e,
+            Restart::After(e) => {
+                SiteError::Other(format!("{name}.bas {what}, but did not start again: {e}"))
+            }
+        }
+    }
+
+    /// Turns the site off if on, applies `change` and saves (undone if the
+    /// save fails), then turns it back on.
+    fn change_and_restart(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Site),
+    ) -> Result<(), Restart> {
+        let was_on = self.on.contains(name);
+        if was_on {
+            self.set_on(name, false).map_err(Restart::Before)?;
+        }
+        let Some(i) = self.cfg.sites.iter().position(|s| s.name == name) else {
+            return Err(Restart::Before(SiteError::Other(format!(
+                "there is no site called {name}"
+            ))));
+        };
+        let before = self.cfg.sites[i].clone();
+        change(&mut self.cfg.sites[i]);
+        if let Err(e) = self.save() {
+            self.cfg.sites[i] = before;
+            if was_on {
+                let _ = self.set_on(name, true);
+            }
+            return Err(Restart::Before(e.into()));
+        }
+        if was_on {
+            self.set_on(name, true).map_err(Restart::After)?;
         }
         Ok(())
     }
@@ -793,9 +889,10 @@ impl<E: Effects> Sites<E> {
     /// picks a free port and starts cloudflared. The link comes later
     /// (`finish_share`, or `abandon_share` when none comes).
     pub fn begin_share(&mut self, name: &str) -> Result<ShareTicket, SiteError> {
-        if self.cfg.site(name).is_none() {
+        let Some(site) = self.cfg.site(name) else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
-        }
+        };
+        share_allowed(site.kind())?;
         if self.shares.contains_key(name) {
             return Err(SiteError::Other(format!("{name}.bas is already shared")));
         }
@@ -1298,6 +1395,90 @@ mod tests {
         assert!(std::fs::read_to_string(&page).unwrap().contains("shop.bas"));
         t.sites.remove("shop").unwrap();
         assert!(!page.exists());
+    }
+
+    #[test]
+    fn set_kind_restarts_an_on_site_as_the_new_kind() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        std::fs::write(t.projects.join("shop/index.php"), "").unwrap();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        assert_eq!(t.sites.cfg.sites[0].kind, Some(SiteKind::Php));
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_kind("shop", SiteKind::Node).unwrap();
+        let c = &t.sites.effects.calls;
+        assert!(c.contains(&"stop 8.4".to_string()), "{c:?}");
+        assert!(c.contains(&"dev shop dev".to_string()), "{c:?}");
+        assert!(t.sites.on.contains("shop"));
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(conf.contains("proxy_pass http://127.0.0.1:3100;"));
+        assert_eq!(saved(&t).sites[0].kind, Some(SiteKind::Node));
+    }
+
+    #[test]
+    fn set_kind_refused_while_env_switch_on() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), Some(SAIL_ENV));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_env_switch("shop", true).unwrap();
+        let e = t.sites.set_kind("shop", SiteKind::Php).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Turn off \"Use locaDev's services\" for shop.bas first."
+        );
+        assert_eq!(t.sites.cfg.sites[0].kind, Some(SiteKind::Laravel));
+    }
+
+    #[test]
+    fn set_kind_rolls_back_when_save_fails() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let cfg = t.sites.dirs.config_file();
+        std::fs::remove_file(&cfg).unwrap();
+        std::fs::create_dir(&cfg).unwrap();
+        assert!(t.sites.set_kind("shop", SiteKind::Node).is_err());
+        assert_eq!(t.sites.cfg.sites[0].kind, Some(SiteKind::Php));
+    }
+
+    #[test]
+    fn set_mariadb_restarts_an_on_php_site() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_mariadb("shop", true).unwrap();
+        assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::MariaDb]));
+        assert!(t.sites.effects.calls.contains(&"start mariadb".to_string()));
+        assert!(saved(&t).sites[0].mariadb);
+    }
+
+    #[test]
+    fn env_switch_only_for_laravel() {
+        let mut t = setup();
+        std::fs::write(t.projects.join("shop/.env"), SAIL_ENV).unwrap();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let e = t.sites.set_env_switch("shop", true).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Use locaDev's services is for Laravel sites only."
+        );
+    }
+
+    #[test]
+    fn share_refused_for_node_and_wordpress() {
+        let mut t = setup();
+        node_site(&t.projects.join("shop"));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let e = t.sites.begin_share("shop").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Share to phone is not available for Node and WordPress sites yet."
+        );
+        assert!(share_allowed(SiteKind::WordPress).is_err());
+        assert!(share_allowed(SiteKind::Laravel).is_ok());
+        t.sites.add(&t.projects.join("blog"), None).unwrap();
+        assert!(t.sites.begin_share("blog").is_ok());
     }
 
     #[test]

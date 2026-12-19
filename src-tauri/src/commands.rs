@@ -2,6 +2,7 @@
 
 use crate::{AppState, setup, tray};
 use locadev_core::config::Site;
+use locadev_core::config::SiteKind;
 use locadev_core::devscript::{DevPlan, Install, dev_proc_name};
 use locadev_core::inside::Inside;
 use locadev_core::logtail::read_from;
@@ -22,6 +23,7 @@ pub struct SiteView {
     pub url: String,
     pub path: String,
     pub php: String,
+    pub kind: SiteKind,
     pub on: bool,
     /// The services its `.env` asks for ("MariaDB", "Meilisearch").
     pub services: Vec<String>,
@@ -128,6 +130,15 @@ pub struct SiteDetails {
     pub share: Option<crate::share::ShareView>,
     /// The `.env` switch (design §6.12).
     pub env_switch: locadev_core::envswitch::SwitchView,
+    pub kind: SiteKind,
+    /// "Start MariaDB with this site".
+    pub mariadb: bool,
+    /// A Node site's dev server port.
+    pub port: Option<u16>,
+    /// A Node site's framework: "Next.js", "Nuxt", "Vite" or "unknown".
+    pub framework: Option<String>,
+    /// Why Share is not offered for this site.
+    pub share_blocked: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -508,6 +519,7 @@ pub async fn list_sites(app: AppHandle) -> Vec<SiteView> {
                 url: format!("https://{}.bas", s.name),
                 path: s.path.display().to_string(),
                 php: s.php.clone(),
+                kind: s.kind(),
                 on: sites.on.contains(&s.name),
                 services: inspect(s)
                     .needs
@@ -563,6 +575,11 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             install: state.installs.lock().unwrap().get(&site.name).cloned(),
             share: crate::share::view_of(sites, &site.name, true),
             env_switch: locadev_core::envswitch::status(&sites.dirs, site),
+            kind: site.kind(),
+            mariadb: site.mariadb,
+            port: site.port,
+            framework: info.framework.map(|f| f.label().to_string()),
+            share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),
         })
     })
     .await
@@ -657,6 +674,24 @@ pub async fn remove_site(app: AppHandle, name: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_site_on(app: AppHandle, name: String, on: bool) -> Result<(), String> {
     with_sites(app, move |s| s.set_on(&name, on).map_err(|e| e.to_string())).await
+}
+
+/// Change type on the details page; an on site restarts as the new type.
+#[tauri::command]
+pub async fn set_site_kind(app: AppHandle, name: String, kind: SiteKind) -> Result<(), String> {
+    with_sites(app, move |s| {
+        s.set_kind(&name, kind).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// "Start MariaDB with this site"; an on site restarts.
+#[tauri::command]
+pub async fn set_site_mariadb(app: AppHandle, name: String, on: bool) -> Result<(), String> {
+    with_sites(app, move |s| {
+        s.set_mariadb(&name, on).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Points the site's `.env` at locaDev's services, or puts it back. Returns
