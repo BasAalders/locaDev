@@ -1,0 +1,21 @@
+{
+  "kind": "vpsm.look",
+  "schema": 1,
+  "id": "builtin.operator",
+  "name": "Operator",
+  "description": "Icon rail, dense, made for watching",
+  "theme": "builtin.midnight",
+  "nav": "rail",
+  "surfaces": {
+    "card": "outlined",
+    "tile": "ring",
+    "table": "lines",
+    "radius": "sharp",
+    "density": "compact",
+    "font": "s"
+  },
+  "layouts": {
+    "dashboard": "builtin.dashboard-command",
+    "site": "builtin.site-hero-top"
+  }
+}

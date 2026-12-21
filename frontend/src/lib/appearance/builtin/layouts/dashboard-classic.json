@@ -1,0 +1,31 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.dashboard-classic",
+  "page": "dashboard",
+  "name": "Classic",
+  "description": "Two numbers, two graphs, then what uses it",
+  "grid": {
+    "columns": 2,
+    "rows": [
+      [
+        "cpu",
+        "mem"
+      ],
+      [
+        "cpuchart",
+        "memchart"
+      ],
+      [
+        "usage",
+        "usage"
+      ]
+    ]
+  },
+  "variants": {
+    "usage": "table"
+  },
+  "options": {
+    "arrange": "classic"
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.dashboard-split",
+  "page": "dashboard",
+  "name": "Split",
+  "description": "Graphs left, what uses it right",
+  "grid": {
+    "columns": 4,
+    "rows": [
+      [
+        "cpu",
+        "mem",
+        "sites",
+        "services"
+      ],
+      [
+        "cpuchart",
+        "cpuchart",
+        "usage",
+        "usage"
+      ],
+      [
+        "memchart",
+        "memchart",
+        "usage",
+        "usage"
+      ]
+    ]
+  },
+  "phone": [
+    "cpu",
+    "mem",
+    "sites",
+    "services",
+    "usage",
+    "cpuchart",
+    "memchart"
+  ],
+  "variants": {
+    "usage": "table"
+  },
+  "options": {}
+}

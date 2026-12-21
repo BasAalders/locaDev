@@ -1,0 +1,21 @@
+{
+  "kind": "vpsm.look",
+  "schema": 1,
+  "id": "builtin.harbor",
+  "name": "Harbor",
+  "description": "Top menu, ocean tones, striped tables",
+  "theme": "builtin.ocean",
+  "nav": "top",
+  "surfaces": {
+    "card": "flat",
+    "tile": "tinted",
+    "table": "striped",
+    "radius": "soft",
+    "density": "comfortable",
+    "font": "m"
+  },
+  "layouts": {
+    "dashboard": "builtin.dashboard-split",
+    "site": "builtin.site-top"
+  }
+}

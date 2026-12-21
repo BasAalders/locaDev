@@ -1,0 +1,12 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.site-hero-top",
+  "page": "site",
+  "name": "Hero, menu on top",
+  "description": "Big header, menu above",
+  "options": {
+    "tabs": "top",
+    "header": "hero"
+  }
+}

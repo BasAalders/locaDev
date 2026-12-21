@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reveal } from 'family-ui/appearance/actions';
 	// One site as a card (Sites layout "Cards", mockup B). Same actions as
 	// SiteRow: switch, link, folder, PHP, services, Open, Share, terminal,
 	// PhpStorm, details, remove.
@@ -33,7 +34,7 @@
 	const details = $derived(`/site?name=${encodeURIComponent(site.name)}`);
 </script>
 
-<article class="site-card" class:on={site.on} class:shared={!!site.share} aria-busy={busy} aria-labelledby="card-{site.name}">
+<article use:reveal class="site-card" class:on={site.on} class:shared={!!site.share} aria-busy={busy} aria-labelledby="card-{site.name}">
 	<header class="sc-head">
 		<div class="sc-id">
 			<a id="card-{site.name}" class="sc-name" href={details} title="Details, processes and output of {site.name}">{site.name}</a>

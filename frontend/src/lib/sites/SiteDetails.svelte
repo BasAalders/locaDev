@@ -42,6 +42,11 @@
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import WordPressCard from '$lib/sites/WordPressCard.svelte';
 	import { update } from '$lib/update';
+	import { optionOf } from 'family-ui/appearance/layout';
+	import { isFull } from 'family-ui/appearance/motion';
+	import { appearance, layoutFor } from '$lib/appearance/settings';
+	import KindBadge from './KindBadge.svelte';
+	import { siteSections } from './sections';
 
 	interface Props {
 		name: string;
@@ -51,6 +56,39 @@
 		autoShare?: boolean;
 	}
 	let { name, compact = false, autoShare = false }: Props = $props();
+
+	// Site details layout (Appearance → Page layouts): the section menu at the
+	// side or on top, and a simple or a big (hero) header. Split has neither.
+	const siteLayout = $derived(layoutFor($appearance, 'site'));
+	const menuAt = $derived(compact ? null : optionOf(siteLayout, 'site', 'tabs'));
+	const hero = $derived(!compact && optionOf(siteLayout, 'site', 'header') === 'hero');
+	let here = $state('sec-overview');
+	let root = $state<HTMLDivElement | null>(null);
+
+	function jump(id: string) {
+		here = id;
+		document.getElementById(id)?.scrollIntoView({ behavior: isFull() ? 'smooth' : 'auto', block: 'start' });
+	}
+
+	// The menu marks the section in view.
+	$effect(() => {
+		if (!menuAt || !root || !d || typeof IntersectionObserver === 'undefined') return;
+		void sections;
+		const seen = new Map<string, boolean>();
+		const io = new IntersectionObserver(
+			(es) => {
+				for (const e of es) seen.set(e.target.id, e.isIntersecting);
+				const first = sections.find((x) => seen.get(x.id));
+				if (first) here = first.id;
+			},
+			{ rootMargin: '-15% 0px -55% 0px' }
+		);
+		for (const x of sections) {
+			const el = document.getElementById(x.id);
+			if (el) io.observe(el);
+		}
+		return () => io.disconnect();
+	});
 
 	let d = $state<SiteDetails | null>(null);
 	let error = $state<string | null>(null);
@@ -79,6 +117,7 @@
 	let changing = $state<'kind' | 'mariadb' | null>(null);
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
+	const sections = $derived(siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress }));
 
 	/** `undo` puts the control back when the change was refused: Svelte does
 	 * not write a value that did not change. */
@@ -262,14 +301,19 @@
 	});
 </script>
 
-<div class="details">
-	<div class={compact ? 'detail-head' : 'page-head'}>
+<div class={['details', menuAt && d && `menu-${menuAt}`]} bind:this={root}>
+	<div class={compact ? 'detail-head' : ['page-head', hero && 'hero']}>
 		<div>
 			{#if compact}
 				<h2>{d?.name ?? name}</h2>
 			{:else}
 				<a class="back" href="/"><ArrowLeft size={14} /> Sites</a>
 				<h1>{d?.name ?? name}</h1>
+				{#if hero && d}
+					<div class="hero-tags">
+						<KindBadge kind={d.kind} />
+					</div>
+				{/if}
 			{/if}
 			{#if d}
 				<p class="meta">
@@ -305,6 +349,14 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if menuAt && d}
+		<nav class="sec-menu" aria-label="Sections of {d.name}">
+			{#each sections as x (x.id)}
+				<button type="button" aria-current={here === x.id ? 'true' : undefined} onclick={() => jump(x.id)}>{x.label}</button>
+			{/each}
+		</nav>
+	{/if}
 
 	{#if error && !d}
 		<div class="card">
@@ -345,7 +397,7 @@
 			</Alert>
 		{/if}
 
-		<div class="card">
+		<div class="card" id="sec-overview">
 			<div class="card-body">
 				<dl class="fi-kv">
 					<dt><label for="site-kind">Type</label></dt>
@@ -450,16 +502,16 @@
 		{/if}
 
 		{#if rows?.envSwitch}
-			<EnvSwitchCard site={d} onchange={() => void load()} />
+			<div id="sec-env"><EnvSwitchCard site={d} onchange={() => void load()} /></div>
 		{/if}
 
-		{#if d.wordpress}
-			<WordPressCard site={d} onchange={() => void load()} />
+{#if d.wordpress}
+			<div id="sec-wordpress"><WordPressCard site={d} onchange={() => void load()} /></div>
 		{/if}
 
-		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
+		<div id="sec-share"><SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} /></div>
 
-		<div class="card">
+		<div class="card" id="sec-output">
 			<div class="card-head output-head">
 				<div class="seg" role="group" aria-label="Output">
 					{#each tabList as t (t)}
@@ -487,6 +539,112 @@
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-6);
 		min-width: 0;
+	}
+	/* Section menu at the side: the head spans both columns, the menu sticks
+	   in the left one, everything else goes right. Row gaps become margins so
+	   the menu's long row span adds no empty space. */
+	.menu-side {
+		grid-template-columns: 168px minmax(0, 1fr);
+		column-gap: var(--space-8);
+		row-gap: 0;
+	}
+	.menu-side > :global(*) {
+		grid-column: 2;
+		margin-bottom: var(--space-6);
+	}
+	.menu-side > .page-head {
+		grid-column: 1 / -1;
+	}
+	.menu-side > .sec-menu {
+		grid-column: 1;
+		grid-row: 2 / span 40;
+		align-self: start;
+		position: sticky;
+		top: var(--space-6);
+		display: grid;
+		gap: 2px;
+		margin: 0;
+	}
+	/* Menu on top: one row that stays in view while the page scrolls. */
+	.menu-top > .sec-menu {
+		position: sticky;
+		top: 0;
+		z-index: 5;
+		display: flex;
+		gap: 4px;
+		padding: 8px 0;
+		margin: calc(-1 * var(--space-3)) 0;
+		background: var(--bg);
+		border-bottom: 1px solid var(--border);
+		overflow-x: auto;
+	}
+	.menu-top :global([id^='sec-']) {
+		scroll-margin-top: 64px;
+	}
+	.menu-side :global([id^='sec-']) {
+		scroll-margin-top: var(--space-6);
+	}
+	.sec-menu button {
+		font: inherit;
+		font-size: var(--text-sm);
+		text-align: left;
+		white-space: nowrap;
+		padding: 6px 10px;
+		border: 0;
+		border-radius: var(--radius-md);
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.sec-menu button:hover {
+		background: var(--bg-subtle);
+		color: var(--text);
+	}
+	.sec-menu button[aria-current='true'] {
+		color: var(--text);
+		background: var(--bg-subtle);
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.menu-top .sec-menu button[aria-current='true'] {
+		box-shadow: inset 0 -2px 0 var(--accent);
+		border-radius: var(--radius-md) var(--radius-md) 0 0;
+	}
+	@container app (max-width: 900px) {
+		.menu-side {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.menu-side > .sec-menu {
+			display: none;
+		}
+		.menu-side > :global(*) {
+			grid-column: 1;
+		}
+	}
+	/* Hero: the site's name big, on a band tinted with the theme's accent. */
+	.hero {
+		align-items: flex-end;
+		padding: var(--space-6) var(--space-6) var(--space-5);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-xl);
+		background:
+			radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--accent) 18%, transparent), transparent 60%),
+			var(--bg-elevated);
+	}
+	.hero h1 {
+		font-size: var(--text-3xl);
+		margin-top: 6px;
+	}
+	.hero .meta {
+		margin-top: 10px;
+	}
+	.hero .meta .mono:first-child {
+		font-size: var(--text-sm);
+		color: var(--accent);
+	}
+	.hero-tags {
+		display: flex;
+		gap: 6px;
+		margin-top: 10px;
 	}
 	/* Split's pane is narrow: the actions go under the name. */
 	.detail-head {

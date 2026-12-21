@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reveal } from 'family-ui/appearance/actions';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import Code from '@lucide/svelte/icons/code';
@@ -29,7 +30,7 @@
 	let { site, busy, updating, ontoggle, onopen, onshare, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
 </script>
 
-<tr aria-busy={busy}>
+<tr aria-busy={busy} use:reveal>
 	<td class="col-on">
 		<input
 			type="checkbox"

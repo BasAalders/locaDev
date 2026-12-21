@@ -1,0 +1,21 @@
+{
+  "kind": "vpsm.look",
+  "schema": 1,
+  "id": "builtin.office",
+  "name": "Office",
+  "description": "Light page, dark menu",
+  "theme": "builtin.duo",
+  "nav": "left",
+  "surfaces": {
+    "card": "raised",
+    "tile": "tinted",
+    "table": "lines",
+    "radius": "soft",
+    "density": "comfortable",
+    "font": "m"
+  },
+  "layouts": {
+    "dashboard": "builtin.dashboard-tiles",
+    "databases": "builtin.databases-cards"
+  }
+}

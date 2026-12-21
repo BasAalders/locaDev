@@ -1,0 +1,44 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.dashboard-tiles",
+  "page": "dashboard",
+  "name": "Tiles",
+  "description": "Four stat tiles first",
+  "grid": {
+    "columns": 4,
+    "rows": [
+      [
+        "cpu",
+        "mem",
+        "sites",
+        "services"
+      ],
+      [
+        "cpuchart",
+        "cpuchart",
+        "memchart",
+        "memchart"
+      ],
+      [
+        "usage",
+        "usage",
+        "usage",
+        "usage"
+      ]
+    ]
+  },
+  "phone": [
+    "cpu",
+    "mem",
+    "sites",
+    "services",
+    "cpuchart",
+    "memchart",
+    "usage"
+  ],
+  "variants": {
+    "usage": "table"
+  },
+  "options": {}
+}

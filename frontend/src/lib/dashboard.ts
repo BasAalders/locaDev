@@ -15,3 +15,13 @@ export function formatMem(bytes: number): string {
 export function usedByText(names: string[]): string {
 	return names.length === 0 ? 'Not used by a site' : `Used by ${names.map((n) => `${n}.bas`).join(', ')}`;
 }
+
+/** How many rows of a kind: sites on, services running. */
+export function countOf(view: { rows: readonly { kind: string }[] }, kind: string): number {
+	return view.rows.filter((r) => r.kind === kind).length;
+}
+
+/** A counted number as it is shown while it counts up. */
+export function whole(n: number): string {
+	return String(Math.round(n));
+}
