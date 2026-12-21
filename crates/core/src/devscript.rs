@@ -17,6 +17,8 @@ pub enum Program {
     Npx,
     Node,
     Composer,
+    /// WP-CLI: `php wp-cli.phar`, with MariaDB's client on `PATH`.
+    Wp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,7 +259,11 @@ pub fn tool_spec(
     base_path: &OsStr,
 ) -> ProcSpec {
     let (exe, args) = command(dirs, php, program, args);
-    let mut env = run_env(dirs, php, base_path);
+    let mut env = if program == Program::Wp {
+        wp_env(dirs, php, base_path)
+    } else {
+        run_env(dirs, php, base_path)
+    };
     env.extend(
         extra_env
             .iter()
@@ -302,6 +308,7 @@ fn command(
         Program::Npm => (node, with(npm_bin.join("npm-cli.js"))),
         Program::Npx => (node, with(npm_bin.join("npx-cli.js"))),
         Program::Composer => (php, with(dirs.tool("composer").join("composer.phar"))),
+        Program::Wp => (php, with(dirs.tool("wp-cli").join("wp-cli.phar"))),
     }
 }
 
@@ -325,6 +332,22 @@ pub fn run_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(String, St
         ("PHPRC".into(), path_str(&dirs.php(php))),
         ("PHP_INI_SCAN_DIR".into(), String::new()),
     ]
+}
+
+/// `run_env` with MariaDB's `bin` first on `PATH`: WP-CLI's `db` commands
+/// call `mysql` and `mysqldump` (MariaDB's Windows zip has them beside
+/// `mariadb.exe`).
+pub fn wp_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(String, String)> {
+    let mut env = run_env(dirs, php, base_path);
+    if let Some((_, path)) = env.iter_mut().find(|(k, _)| k == "PATH") {
+        let all: Vec<PathBuf> = std::iter::once(dirs.tool("mariadb").join("bin"))
+            .chain(std::env::split_paths(path.as_str()))
+            .collect();
+        if let Ok(p) = std::env::join_paths(&all) {
+            *path = p.to_string_lossy().into_owned();
+        }
+    }
+    env
 }
 
 /// Tab names the details page uses itself; a process can't take them.
@@ -853,6 +876,60 @@ mod tests {
         assert_eq!(env_of(&s, "PHPRC"), Some(phprc.as_str()));
         assert_eq!(env_of(&s, "LARAVEL_INSTALLER_DEFER_HOOKS"), Some("1"));
         assert!(s.graceful.is_none());
+    }
+
+    #[test]
+    fn wp_runs_the_phar_with_the_sites_php() {
+        let d = DataDirs::new("/data".into());
+        let (exe, args) = command(&d, "8.4", Program::Wp, &["core".into(), "version".into()]);
+        assert_eq!(exe, d.php("8.4").join(exe_name("php")));
+        assert_eq!(
+            args,
+            [
+                path_str(&d.tool("wp-cli").join("wp-cli.phar")),
+                "core".into(),
+                "version".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn wp_env_puts_mariadb_bin_first() {
+        let d = DataDirs::new("/data".into());
+        let env = wp_env(&d, "8.4", OsStr::new("/usr/bin"));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        let parts: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert_eq!(parts[0], d.tool("mariadb").join("bin"));
+        assert_eq!(parts[1..], run_path(&d, "8.4", "/usr/bin")[..]);
+        let phprc = path_str(&d.php("8.4"));
+        assert!(env.contains(&("PHPRC".to_string(), phprc)));
+        assert!(env.contains(&("PHP_INI_SCAN_DIR".to_string(), String::new())));
+    }
+
+    #[test]
+    fn tool_spec_runs_wp_with_wp_env() {
+        let d = DataDirs::new("/data".into());
+        let s = tool_spec(
+            &d,
+            "8.3",
+            Program::Wp,
+            &["core".into()],
+            Path::new("/p"),
+            Path::new("/l/x.log"),
+            &[],
+            OsStr::new(""),
+        );
+        let path = env_of(&s, "PATH").unwrap();
+        assert_eq!(
+            std::env::split_paths(path).next().unwrap(),
+            d.tool("mariadb").join("bin")
+        );
+    }
+
+    fn run_path(d: &DataDirs, php: &str, base: &str) -> Vec<PathBuf> {
+        let env = run_env(d, php, OsStr::new(base));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        std::env::split_paths(path).collect()
     }
 
     #[test]

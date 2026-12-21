@@ -316,7 +316,8 @@ impl NewSiteEffects for RealNewSite {
             &cmd.env,
             &self.base_path,
         );
-        self.note(step, &format!("> {}", cmd.args.join(" ")));
+        let shown = cmd.log_args.as_ref().unwrap_or(&cmd.args);
+        self.note(step, &format!("> {}", shown.join(" ")));
         // check() refused a folder that was there, and run() checks again right
         // before Create: a folder that is there after create-project is the job's.
         let was_there = self.folder.is_dir();

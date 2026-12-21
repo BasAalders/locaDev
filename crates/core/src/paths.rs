@@ -44,6 +44,11 @@ impl DataDirs {
     pub fn env_backups(&self) -> PathBuf {
         self.root.join("env-backups")
     }
+    /// `backups\`: database and `wp-config.php` copies made before a
+    /// WordPress import or address fix.
+    pub fn backups(&self) -> PathBuf {
+        self.root.join("backups")
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
     pub fn nginx_prefix(&self) -> PathBuf {
         self.root.join("nginx")
@@ -74,5 +79,16 @@ impl DataDirs {
     }
     pub fn php(&self, version: &str) -> PathBuf {
         self.tools().join("php").join(version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backups_live_in_the_data_folder() {
+        let d = DataDirs::new("/data".into());
+        assert_eq!(d.backups(), PathBuf::from("/data/backups"));
     }
 }

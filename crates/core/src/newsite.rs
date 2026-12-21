@@ -216,6 +216,8 @@ pub struct Cmd {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(&'static str, &'static str)>,
+    /// What the step log shows instead of `args` (a password masked).
+    pub log_args: Option<Vec<String>>,
 }
 
 fn cmd(program: Program, args: &[&str], cwd: &Path) -> Cmd {
@@ -224,6 +226,7 @@ fn cmd(program: Program, args: &[&str], cwd: &Path) -> Cmd {
         args: args.iter().map(|a| a.to_string()).collect(),
         cwd: cwd.to_path_buf(),
         env: Vec::new(),
+        log_args: None,
     }
 }
 
@@ -308,6 +311,7 @@ pub fn hook_cmds(composer_json: &str, folder: &Path) -> Result<Vec<Cmd>, String>
             cwd: folder.to_path_buf(),
             // npm install and Build are steps of their own.
             env: vec![("LARAVEL_INSTALLER_NO_NODE", "1")],
+            log_args: None,
         });
     }
     Ok(out)
@@ -1314,7 +1318,8 @@ mod tests {
                 program: Program::Npm,
                 args: s(&["install"]),
                 cwd: folder.into(),
-                env: vec![]
+                env: vec![],
+                log_args: None
             }
         );
         assert_eq!(node_cmds(Step::Build, folder)[0].args, s(&["run", "build"]));

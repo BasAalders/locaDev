@@ -30,6 +30,8 @@ pub enum Part {
     Mailpit,
     /// Share to phone (M3).
     Cloudflared,
+    /// WordPress sites (M6b).
+    WpCli,
 }
 
 /// A missing web-server part (nginx, mkcert, PHP, nginx's settings, the CA):
@@ -103,6 +105,7 @@ pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
             Part::Cloudflared,
             dirs.tool("cloudflared").join(exe_name("cloudflared")),
         ),
+        (Part::WpCli, dirs.tool("wp-cli").join("wp-cli.phar")),
     ];
     for (part, file) in tools {
         if !file.is_file() {
@@ -326,7 +329,8 @@ mod tests {
                 Part::MariaDb,
                 Part::Meilisearch,
                 Part::Mailpit,
-                Part::Cloudflared
+                Part::Cloudflared,
+                Part::WpCli
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -335,6 +339,7 @@ mod tests {
         touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
         touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
+        touch(&d.tool("wp-cli").join("wp-cli.phar"));
         touch(&d.tools().join("nginx").join(exe_name("nginx")));
         touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
         touch(&d.php("8.4").join(exe_name("php-cgi")));
@@ -365,7 +370,8 @@ mod tests {
                 Part::MariaDb,
                 Part::Meilisearch,
                 Part::Mailpit,
-                Part::Cloudflared
+                Part::Cloudflared,
+                Part::WpCli
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -374,6 +380,7 @@ mod tests {
         touch(&d.tool("meilisearch").join(exe_name("meilisearch")));
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
         touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
+        touch(&d.tool("wp-cli").join("wp-cli.phar"));
         assert!(missing_parts(&d, "8.4").is_empty());
     }
 
@@ -394,6 +401,16 @@ mod tests {
             d.cloudflared_config(),
             d.root.join("cloudflared").join("config.yml")
         );
+    }
+
+    #[test]
+    fn missing_parts_lists_wp_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        assert!(missing_parts(&d, "8.4").contains(&Part::WpCli));
+        touch(&d.tool("wp-cli").join("wp-cli.phar"));
+        assert!(!missing_parts(&d, "8.4").contains(&Part::WpCli));
+        assert!(!first_run(&[Part::WpCli]));
     }
 
     #[test]

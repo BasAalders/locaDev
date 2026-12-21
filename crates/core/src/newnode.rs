@@ -91,6 +91,7 @@ pub fn create_cmd(o: &NewNodeOptions, t: &Target, projects_dir: &Path) -> Cmd {
         args: args.into_iter().map(String::from).collect(),
         cwd: projects_dir.to_path_buf(),
         env: vec![("CI", "1")],
+        log_args: None,
     }
 }
 

@@ -1,5 +1,5 @@
 //! Tools locaDev downloads into its data folder: nginx, mkcert, PHP,
-//! Composer, Node, MariaDB, Meilisearch, Mailpit and cloudflared.
+//! Composer, Node, MariaDB, Meilisearch, Mailpit, cloudflared and WP-CLI.
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -119,6 +119,19 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             ),
             kind: ToolKind::Exe {
                 file_name: "cloudflared.exe",
+            },
+        },
+        ToolSpec {
+            id: "wp-cli",
+            version: "2.12.0".into(),
+            url: "https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar"
+                .into(),
+            // Checked against the release's .sha512.
+            sha256: Some(
+                "ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c".into(),
+            ),
+            kind: ToolKind::Exe {
+                file_name: "wp-cli.phar",
             },
         },
     ]
@@ -373,6 +386,29 @@ mod tests {
             t.iter().find(|t| t.id == "composer").unwrap().kind,
             ToolKind::Exe {
                 file_name: "composer.phar"
+            }
+        );
+    }
+
+    #[test]
+    fn wp_cli_is_pinned_with_a_checksum() {
+        let wp = pinned_tools()
+            .into_iter()
+            .find(|t| t.id == "wp-cli")
+            .unwrap();
+        let sha = wp.sha256.unwrap();
+        assert_eq!(sha.len(), 64);
+        assert!(sha.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(
+            wp.url
+                .starts_with("https://github.com/wp-cli/wp-cli/releases/download/"),
+            "{}",
+            wp.url
+        );
+        assert_eq!(
+            wp.kind,
+            ToolKind::Exe {
+                file_name: "wp-cli.phar"
             }
         );
     }
