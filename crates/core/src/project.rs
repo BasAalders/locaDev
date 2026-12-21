@@ -5,6 +5,7 @@ use crate::config::{Site, SiteKind};
 use crate::devscript::{DevPlan, Framework, dev_plan, framework, node_dev_proc};
 use crate::env::read_env;
 use crate::services::{Needs, Service, needs};
+use crate::wpconfig::WpDb;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +69,21 @@ pub fn inspect(site: &Site) -> SiteInfo {
         }
         SiteKind::WordPress => {
             let mut n = Needs::default();
-            n.services.insert(Service::MariaDb);
+            match crate::wpconfig::read(path)
+                .as_ref()
+                .and_then(crate::wpconfig::db)
+            {
+                Some(WpDb::Remote(host)) => n
+                    .notes
+                    .push(format!("The database is on {host}, not on this PC.")),
+                Some(WpDb::Local(db)) => {
+                    n.services.insert(Service::MariaDb);
+                    n.db = Some(db);
+                }
+                None => {
+                    n.services.insert(Service::MariaDb);
+                }
+            }
             (n, DevPlan::default())
         }
         SiteKind::Node => {
@@ -211,6 +226,44 @@ mod tests {
                 Some("shop")
             );
         }
+    }
+
+    #[test]
+    fn wordpress_db_comes_from_wp_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let s = site_at(p, SiteKind::WordPress);
+        let i = inspect(&s);
+        assert_eq!(i.needs.services, BTreeSet::from([Service::MariaDb]));
+        assert_eq!(i.needs.db, None);
+        std::fs::write(
+            p.join("wp-config.php"),
+            "<?php\ndefine('DB_NAME', 'blog');\ndefine('DB_USER', 'wp');\ndefine('DB_PASSWORD', 'pw');\ndefine('DB_HOST', 'localhost');\n",
+        )
+        .unwrap();
+        let i = inspect(&s);
+        assert_eq!(
+            i.needs.db,
+            Some(crate::services::DbNeed {
+                database: "blog".into(),
+                user: "wp".into(),
+                password: "pw".into()
+            })
+        );
+        assert_eq!(i.needs.services, BTreeSet::from([Service::MariaDb]));
+        assert!(i.needs.notes.is_empty());
+        std::fs::write(
+            p.join("wp-config.php"),
+            "<?php\ndefine('DB_NAME', 'blog');\ndefine('DB_HOST', 'db.example.com');\n",
+        )
+        .unwrap();
+        let i = inspect(&s);
+        assert_eq!(i.needs.db, None);
+        assert!(i.needs.services.is_empty());
+        assert_eq!(
+            i.needs.notes,
+            ["The database is on db.example.com, not on this PC."]
+        );
     }
 
     #[test]

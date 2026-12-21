@@ -139,6 +139,8 @@ pub struct SiteDetails {
     pub framework: Option<String>,
     /// Why Share is not offered for this site.
     pub share_blocked: Option<String>,
+    /// WordPress sites only.
+    pub wordpress: Option<crate::wordpress::WpView>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -580,6 +582,7 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             port: site.port,
             framework: info.framework.map(|f| f.label().to_string()),
             share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),
+            wordpress: crate::wordpress::wp_view(site, None),
         })
     })
     .await

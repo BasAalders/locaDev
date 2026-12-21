@@ -1,5 +1,6 @@
 //! nginx configuration: the main file, one file per site (on or off), the off page.
 
+use crate::config::SiteKind;
 use std::path::{Path, PathBuf};
 
 pub struct SiteCtx {
@@ -17,10 +18,12 @@ pub struct SiteCtx {
     pub starting_page: PathBuf,
 }
 
-/// What answers an on site: PHP, or a Node dev server on `port`.
+/// What answers an on site: PHP, WordPress (PHP with its rules), or a
+/// Node dev server on `port`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Serve {
     Php,
+    WordPress,
     Node { port: u16 },
 }
 
@@ -28,6 +31,7 @@ const MAIN: &str = include_str!("../templates/main.conf");
 const SITE_ON: &str = include_str!("../templates/site-on.conf");
 const SITE_OFF: &str = include_str!("../templates/site-off.conf");
 const OFF_PAGE: &str = include_str!("../templates/off.html");
+const SITE_WP: &str = include_str!("../templates/site-wp.conf");
 const SITE_NODE: &str = include_str!("../templates/site-node.conf");
 const STARTING_PAGE: &str = include_str!("../templates/starting.html");
 
@@ -53,9 +57,10 @@ fn html_escape(s: &str) -> String {
 }
 
 /// `<folder>\public` if it is a folder (Laravel), else the folder.
-pub fn web_root(site_path: &Path) -> PathBuf {
+/// WordPress is always served from its folder.
+pub fn web_root(site_path: &Path, kind: SiteKind) -> PathBuf {
     let public = site_path.join("public");
-    if public.is_dir() {
+    if kind != SiteKind::WordPress && public.is_dir() {
         public
     } else {
         site_path.to_path_buf()
@@ -90,8 +95,13 @@ pub fn render_site_on(s: &SiteCtx) -> String {
         .iter()
         .map(|p| format!("    server 127.0.0.1:{p};\n"))
         .collect();
+    let template = if s.serve == Serve::WordPress {
+        SITE_WP
+    } else {
+        SITE_ON
+    };
     fill(
-        SITE_ON,
+        template,
         &[
             ("upstream_servers", &servers),
             ("cert", &q(&s.cert)),
@@ -195,11 +205,47 @@ mod tests {
     }
 
     #[test]
+    fn site_wp_has_wordpress_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("public")).unwrap();
+        let root = web_root(dir.path(), SiteKind::WordPress);
+        assert_eq!(root, dir.path());
+        let c = render_site_on(&SiteCtx {
+            name: "blog".into(),
+            root: PathBuf::from(r"C:\Sites\blog"),
+            serve: Serve::WordPress,
+            ..ctx()
+        });
+        for want in [
+            "try_files $uri $uri/ /index.php?$args;",
+            "location = /wp-config.php { deny all; }",
+            r"location ~ /\.ht { deny all; }",
+            r"location ~* ^/wp-content/uploads/.*\.php$ { deny all; }",
+            "fastcgi_pass php_blog;",
+            "try_files $fastcgi_script_name =404;",
+            r"location ~ /\.(?!well-known).* {",
+            r#"root "C:/Sites/blog";"#,
+            "server 127.0.0.1:9840;",
+        ] {
+            assert!(c.contains(want), "missing {want}:\n{c}");
+        }
+        assert!(!c.contains("$query_string"));
+        assert!(!c.contains("{{"));
+    }
+
+    #[test]
     fn web_root_prefers_public() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(web_root(dir.path()), dir.path());
+        assert_eq!(web_root(dir.path(), SiteKind::Laravel), dir.path());
         std::fs::create_dir(dir.path().join("public")).unwrap();
-        assert_eq!(web_root(dir.path()), dir.path().join("public"));
+        assert_eq!(
+            web_root(dir.path(), SiteKind::Laravel),
+            dir.path().join("public")
+        );
+        assert_eq!(
+            web_root(dir.path(), SiteKind::Php),
+            dir.path().join("public")
+        );
     }
 
     #[test]

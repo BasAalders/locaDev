@@ -19,6 +19,7 @@ mod sys;
 mod tray;
 pub mod update;
 mod usage;
+mod wordpress;
 
 use effects::RealEffects;
 use locadev_core::control::authorize;

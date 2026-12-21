@@ -310,7 +310,7 @@ impl<E: Effects> Sites<E> {
         let (cert, key) = self.cert_files(&site.name);
         SiteCtx {
             name: site.name.clone(),
-            root: nginx::web_root(&site.path),
+            root: nginx::web_root(&site.path, site.kind()),
             cert,
             key,
             php_ports: php::pool_ports(&site.php, php::WORKERS),
@@ -321,6 +321,7 @@ impl<E: Effects> Sites<E> {
                 SiteKind::Node => nginx::Serve::Node {
                     port: site.port.unwrap_or(*crate::nodeport::NODE_PORTS.start()),
                 },
+                SiteKind::WordPress => nginx::Serve::WordPress,
                 _ => nginx::Serve::Php,
             },
             starting_page: self.starting_page_file(&site.name),
@@ -973,7 +974,7 @@ impl<E: Effects> Sites<E> {
             .and_then(|hot| vite_origin(&hot, name));
         let ctx = ShareCtx {
             name: site.name.clone(),
-            root: nginx::web_root(&site.path),
+            root: nginx::web_root(&site.path, site.kind()),
             php_ports: php::pool_ports(&site.php, php::WORKERS),
             port,
             host,
@@ -1074,6 +1075,7 @@ mod tests {
         fail_service: Option<Service>,
         dev_errors: Vec<String>,
         busy_ports: Vec<u16>,
+        dbs: Vec<DbNeed>,
     }
 
     impl Effects for Fake {
@@ -1122,6 +1124,7 @@ mod tests {
         }
         fn ensure_database(&mut self, n: &DbNeed) -> Result<(), String> {
             self.calls.push(format!("ensure db {}", n.database));
+            self.dbs.push(n.clone());
             Ok(())
         }
         fn start_dev(
@@ -1649,6 +1652,32 @@ mod tests {
         assert!(shims.contains("\"default_php\": \"8.3\""), "{shims}");
         assert!(t.sites.set_default_php("7.4", &installed()).is_err());
         assert_eq!(saved(&t).settings.default_php, "8.3");
+    }
+
+    #[test]
+    fn turning_on_a_wordpress_site_makes_its_database() {
+        let mut t = setup();
+        let dir = t.projects.join("blog");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        std::fs::write(
+            dir.join("wp-config.php"),
+            "<?php\ndefine( \"DB_NAME\", \"blogdb\" );\ndefine('DB_USER','wp');\ndefine('DB_PASSWORD','pw');\ndefine('DB_HOST','127.0.0.1');\n",
+        )
+        .unwrap();
+        t.sites.add(&dir, None).unwrap();
+        t.sites.set_on("blog", true).unwrap();
+        assert_eq!(
+            t.sites.effects.dbs,
+            [DbNeed {
+                database: "blogdb".into(),
+                user: "wp".into(),
+                password: "pw".into()
+            }]
+        );
+        let conf = std::fs::read_to_string(t.sites.vhost_file("blog")).unwrap();
+        assert!(conf.contains("/index.php?$args;"), "{conf}");
+        let root = dir.to_string_lossy().replace('\\', "/");
+        assert!(conf.contains(&format!("root \"{root}\";")), "{conf}");
     }
 
     #[test]
