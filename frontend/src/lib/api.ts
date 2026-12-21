@@ -108,6 +108,41 @@ export const siteScripts = (name: string) => invoke<Script[]>('site_scripts', { 
 export const runSiteCommand = (name: string, command: SiteCommand) =>
 	invoke<void>('run_site_command', { name, command });
 export const stopSiteCommand = (name: string) => invoke<void>('stop_site_command', { name });
+/** A site row's git: branch (null = detached HEAD) and changed files. */
+export interface GitBrief {
+	branch: string | null;
+	changed: number;
+}
+
+export interface GitFile {
+	/** git's two status letters: " M", "??", "R ". */
+	code: string;
+	path: string;
+}
+
+export interface GitStatus {
+	branch: string | null;
+	upstream: string | null;
+	upstream_gone: boolean;
+	ahead: number;
+	behind: number;
+	no_commits: boolean;
+	changed: number;
+	/** The first 50. */
+	files: GitFile[];
+}
+
+export interface GitRun {
+	ok: boolean;
+	output: string;
+}
+
+/** Sites whose folder is a git repo; empty without git. */
+export const gitOverview = () => invoke<Record<string, GitBrief>>('git_overview');
+/** null: not a repo, or git is missing. */
+export const gitStatus = (name: string) => invoke<GitStatus | null>('git_status', { name });
+export const gitPull = (name: string) => invoke<GitRun>('git_pull', { name });
+export const gitFetch = (name: string) => invoke<GitRun>('git_fetch', { name });
 export const setSiteScheduler = (name: string, on: boolean) => invoke<void>('set_site_scheduler', { name, on });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */

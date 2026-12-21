@@ -12,6 +12,7 @@ pub mod env;
 pub mod envfile;
 pub mod envswitch;
 pub mod gate;
+pub mod git;
 pub mod hosts;
 pub mod hosts_file;
 pub mod inside;

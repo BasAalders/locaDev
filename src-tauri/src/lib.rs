@@ -5,6 +5,7 @@ mod commands;
 mod control_server;
 mod databases;
 mod effects;
+mod git;
 pub mod hosts_helper;
 mod install;
 mod newsite;
@@ -192,6 +193,10 @@ pub fn run() {
             commands::set_site_kind,
             commands::set_site_mariadb,
             commands::set_env_switch,
+            git::git_overview,
+            git::git_status,
+            git::git_pull,
+            git::git_fetch,
             sitecmds::site_scripts,
             sitecmds::run_site_command,
             sitecmds::stop_site_command,

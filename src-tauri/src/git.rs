@@ -1,0 +1,199 @@
+//! Git on sites (M7 §10): the branch and changed files of each site's
+//! folder, and Pull / Fetch on the details page. `git` from the PATH, run
+//! with argument lists; without git, nothing is shown.
+
+use crate::commands::read_sites;
+use locadev_core::git::{GitStatus, fetch_args, is_repo, parse_status, pull_args, status_args};
+use locadev_core::spawn::{kill_tree_of, quiet};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+
+/// What a site row shows.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct GitBrief {
+    /// `None`: detached HEAD.
+    pub branch: Option<String>,
+    pub changed: usize,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct GitRun {
+    pub ok: bool,
+    /// What git printed (both streams).
+    pub output: String,
+}
+
+/// Runs `git args…` with no prompts, to the end or `timeout`.
+fn git(args: &[OsString], timeout: Duration) -> Result<GitRun, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        // Never wait on a password prompt; never take the index lock for a read.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = quiet(&mut cmd)
+        .spawn()
+        .map_err(|e| format!("git did not start: {e}"))?;
+    let reader = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = reader(child.stdout.take().map(|s| Box::new(s) as _));
+    let err = reader(child.stderr.take().map(|s| Box::new(s) as _));
+    let end = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                kill_tree_of(&mut child);
+                return Err(format!(
+                    "git took more than {} s and was stopped",
+                    timeout.as_secs()
+                ));
+            }
+            Err(e) => {
+                kill_tree_of(&mut child);
+                return Err(e.to_string());
+            }
+        }
+    };
+    let mut output = out.join().unwrap_or_default();
+    output.push_str(&err.join().unwrap_or_default());
+    Ok(GitRun {
+        ok: status.success(),
+        output,
+    })
+}
+
+/// The folder's status, or `None` when it is not a repo or git is missing.
+pub fn status_of(folder: &Path) -> Option<GitStatus> {
+    if !is_repo(folder) {
+        return None;
+    }
+    let run = git(&status_args(folder), Duration::from_secs(10)).ok()?;
+    run.ok.then(|| parse_status(&run.output))
+}
+
+fn folder_of(
+    sites: &locadev_core::sites::Sites<crate::effects::RealEffects>,
+    name: &str,
+) -> Result<PathBuf, String> {
+    sites
+        .cfg
+        .site(name)
+        .map(|s| s.path.clone())
+        .ok_or_else(|| "there is no such site".to_string())
+}
+
+/// Branch and changed count of every site that is a git repo.
+#[tauri::command]
+pub async fn git_overview(app: AppHandle) -> BTreeMap<String, GitBrief> {
+    let folders: Vec<(String, PathBuf)> = read_sites(app, |_, sites| {
+        sites
+            .cfg
+            .sites
+            .iter()
+            .map(|s| (s.name.clone(), s.path.clone()))
+            .collect()
+    })
+    .await;
+    tauri::async_runtime::spawn_blocking(move || {
+        folders
+            .into_iter()
+            .filter_map(|(name, path)| {
+                status_of(&path).map(|s| {
+                    (
+                        name,
+                        GitBrief {
+                            branch: s.branch,
+                            changed: s.changed,
+                        },
+                    )
+                })
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn git_status(app: AppHandle, name: String) -> Result<Option<GitStatus>, String> {
+    let path = read_sites(app, move |_, sites| folder_of(sites, &name)).await?;
+    tauri::async_runtime::spawn_blocking(move || status_of(&path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// `git pull --ff-only` in the site's folder.
+#[tauri::command]
+pub async fn git_pull(app: AppHandle, name: String) -> Result<GitRun, String> {
+    let path = read_sites(app, move |_, sites| folder_of(sites, &name)).await?;
+    tauri::async_runtime::spawn_blocking(move || git(&pull_args(&path), Duration::from_secs(120)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_fetch(app: AppHandle, name: String) -> Result<GitRun, String> {
+    let path = read_sites(app, move |_, sites| folder_of(sites, &name)).await?;
+    tauri::async_runtime::spawn_blocking(move || git(&fetch_args(&path), Duration::from_secs(120)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn have_git() -> bool {
+        Command::new("git").arg("--version").output().is_ok()
+    }
+
+    #[test]
+    fn a_real_repo_reports_its_branch_and_changes() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        assert_eq!(status_of(p), None);
+        let ok = Command::new("git")
+            .args(["init", "-q", "-b", "work"])
+            .current_dir(p)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        std::fs::write(p.join("a b.txt"), "x").unwrap();
+        let s = status_of(p).unwrap();
+        assert_eq!(s.branch.as_deref(), Some("work"));
+        assert!(s.no_commits);
+        assert_eq!(s.changed, 1);
+        assert_eq!(s.files[0].path, "a b.txt");
+    }
+
+    #[test]
+    fn a_failed_git_command_is_not_ok_and_keeps_its_message() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let r = git(&pull_args(dir.path()), Duration::from_secs(10)).unwrap();
+        assert!(!r.ok);
+        assert!(r.output.contains("not a git repository"), "{}", r.output);
+    }
+}
