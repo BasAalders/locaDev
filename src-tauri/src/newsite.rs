@@ -53,6 +53,8 @@ pub struct NewSiteView {
     pub admin_password: Option<String>,
     /// A new WordPress site's wp-admin address.
     pub admin_url: Option<String>,
+    /// A new WordPress site's admin user.
+    pub admin_user: Option<String>,
 }
 
 pub struct Job {
@@ -122,6 +124,10 @@ impl Job {
             admin_password: self.secret.clone().filter(|_| self.added),
             admin_url: (self.request.kind() == SiteKind::WordPress)
                 .then(|| format!("{}/wp-admin/", self.target.url)),
+            admin_user: match &self.request {
+                NewRequest::WordPress(o) => Some(o.admin_user.clone()),
+                _ => None,
+            },
         }
     }
 }
@@ -935,6 +941,7 @@ mod tests {
         assert_eq!(v.kind, SiteKind::WordPress);
         assert_eq!(v.steps[0].id, Step::Download);
         assert_eq!(v.admin_url.as_deref(), Some("https://blog.bas/wp-admin/"));
+        assert_eq!(v.admin_user.as_deref(), Some("admin"));
         finish(
             &mut job,
             Ok(Err((Step::Install, RunError::Failed("x".into())))),

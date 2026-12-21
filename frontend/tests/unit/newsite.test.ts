@@ -14,6 +14,9 @@ function view(states: Partial<Record<StepView['id'], StepState>>, over: Partial<
 		deleted: false,
 		folder_exists: true,
 		deleting: false,
+		admin_password: null,
+		admin_url: null,
+		admin_user: null,
 		...over
 	};
 }

@@ -13,7 +13,8 @@ export const NODE_TEMPLATES: { value: NodeTemplate; label: string }[] = [
 /** The progress page's title. */
 export function jobTitle(v: NewSiteView | null): string {
 	if (!v) return 'New site';
-	return `${v.kind === 'node' ? 'New Node app' : 'New Laravel site'} ${v.target.name}`;
+	const what = v.kind === 'node' ? 'New Node app' : v.kind === 'wordpress' ? 'New WordPress site' : 'New Laravel site';
+	return `${what} ${v.target.name}`;
 }
 
 const WORDS: Record<StepState, string> = {

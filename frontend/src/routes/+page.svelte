@@ -42,6 +42,7 @@
 	import NewSiteDialog from '$lib/sites/NewSiteDialog.svelte';
 	import NewNodeDialog from '$lib/sites/NewNodeDialog.svelte';
 	import NewChooser from '$lib/sites/NewChooser.svelte';
+	import NewWpDialog from '$lib/sites/NewWpDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import SiteCard from '$lib/sites/SiteCard.svelte';
 	import KindBadge from '$lib/sites/KindBadge.svelte';
@@ -61,6 +62,7 @@
 	let newOpen = $state(false);
 	let laravelOpen = $state(false);
 	let nodeOpen = $state(false);
+	let wpOpen = $state(false);
 	/** A New site job, while it runs or waits to be looked at. */
 	let making = $state<NewSiteView | null>(null);
 
@@ -411,10 +413,11 @@
 <NewChooser
 	bind:open={newOpen}
 	onclose={() => (newOpen = false)}
-	onpick={(k) => (k === 'node' ? (nodeOpen = true) : (laravelOpen = true))}
+	onpick={(k) => (k === 'node' ? (nodeOpen = true) : k === 'wordpress' ? (wpOpen = true) : (laravelOpen = true))}
 />
 <NewSiteDialog bind:open={laravelOpen} onclose={() => (laravelOpen = false)} />
 <NewNodeDialog bind:open={nodeOpen} onclose={() => (nodeOpen = false)} />
+<NewWpDialog bind:open={wpOpen} onclose={() => (wpOpen = false)} />
 
 <style>
 	.cards {

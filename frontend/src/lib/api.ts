@@ -77,7 +77,57 @@ export interface SiteDetails {
 	framework: string | null;
 	/** Why Share is not offered for this site. */
 	share_blocked: string | null;
+	/** WordPress sites only. */
+	wordpress: WpView | null;
 }
+
+/** One address setting in wp-config.php that is not the site's own. */
+export interface AddressFix {
+	key: string;
+	now: string;
+}
+
+/** The last Bring in that failed after Load: what can be put back. */
+export interface RestoreView {
+	sql: string;
+	config: string | null;
+	failed_step: string;
+}
+
+export interface WpView {
+	/** The database wp-config.php names, when it is on this PC. */
+	database: string | null;
+	/** DB_HOST when the database is on another server. */
+	remote_host: string | null;
+	admin_url: string;
+	address_fixes: AddressFix[];
+	has_config: boolean;
+	restore: RestoreView | null;
+}
+
+export interface ImportPreview {
+	/** The address in the file; null when it has none. */
+	old: string | null;
+	new: string;
+	database: string;
+	address_fixes: AddressFix[];
+}
+
+export type ImportStep = 'backup' | 'fix-config' | 'load' | 'change-address' | 'flush';
+
+/** The `wp-import` event. */
+export interface ImportEvent {
+	step: ImportStep;
+	state: StepState;
+}
+
+export const wpImportPreview = (name: string, file: string) => invoke<ImportPreview>('wp_import_preview', { name, file });
+export const wpBringIn = (name: string, file: string, old: string, fixConfig: boolean) =>
+	invoke<void>('wp_bring_in', { name, file, old, fixConfig });
+export const wpRestore = (name: string) => invoke<void>('wp_restore', { name });
+export const wpRestoreDismiss = (name: string) => invoke<void>('wp_restore_dismiss', { name });
+export const wpFixAddress = (name: string) => invoke<void>('wp_fix_address', { name });
+export const openWpAdmin = (name: string) => invoke<void>('open_wp_admin', { name });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */
 export interface EnvChange {
@@ -190,7 +240,18 @@ export const MAIL_URL = 'http://127.0.0.1:8025';
 
 export type Kit = 'none' | 'react' | 'vue' | 'svelte' | 'livewire';
 export type Tests = 'pest' | 'phpunit';
-export type Step = 'create' | 'tests' | 'scout' | 'database' | 'npm-install' | 'build' | 'migrate' | 'add-site';
+export type Step =
+	| 'create'
+	| 'tests'
+	| 'scout'
+	| 'database'
+	| 'npm-install'
+	| 'build'
+	| 'migrate'
+	| 'add-site'
+	| 'download'
+	| 'config'
+	| 'install';
 export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface NewSiteOptions {
@@ -229,6 +290,11 @@ export interface NewSiteView {
 	folder_exists: boolean;
 	/** Delete folder is running. */
 	deleting: boolean;
+	/** A new WordPress site's admin password: only once it is added. */
+	admin_password: string | null;
+	/** A new WordPress site's wp-admin address. */
+	admin_url: string | null;
+	admin_user: string | null;
 }
 
 export interface NewSiteChoices {
@@ -237,6 +303,8 @@ export interface NewSiteChoices {
 	projects_dir: string;
 	/** The tools a new site needs that Setup has not installed yet. */
 	needs_setup: string | null;
+	/** The same for a new WordPress site (MariaDB, WP-CLI). */
+	needs_setup_wp: string | null;
 }
 
 export const newSiteOptions = () => invoke<NewSiteChoices>('new_site_options');
@@ -248,6 +316,15 @@ export interface NewNodeOptions {
 }
 export const newNodeCheck = (name: string) => invoke<Target>('new_node_check', { name });
 export const createNewNodeApp = (options: NewNodeOptions) => invoke<void>('create_new_node_app', { options });
+export interface NewWpOptions {
+	name: string;
+	php: string;
+	title: string;
+	admin_user: string;
+	admin_email: string;
+}
+export const newWpCheck = (name: string) => invoke<Target>('new_wp_check', { name });
+export const createNewWordPress = (options: NewWpOptions) => invoke<void>('create_new_wordpress', { options });
 export const newSiteCheck = (name: string) => invoke<Target>('new_site_check', { name });
 export const createNewSite = (options: NewSiteOptions) => invoke<void>('create_new_site', { options });
 export const newSiteStatus = () => invoke<NewSiteView | null>('new_site_status');

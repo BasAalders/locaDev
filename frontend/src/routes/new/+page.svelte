@@ -7,6 +7,7 @@
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Check from '@lucide/svelte/icons/check';
 	import CircleX from '@lucide/svelte/icons/circle-x';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Minus from '@lucide/svelte/icons/minus';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -16,6 +17,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Alert from 'family-ui/ui/Alert.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
+	import CopyField from 'family-ui/ui/CopyField.svelte';
 	import EmptyState from 'family-ui/ui/EmptyState.svelte';
 	import Modal from 'family-ui/ui/Modal.svelte';
 	import Skeleton from 'family-ui/ui/Skeleton.svelte';
@@ -27,6 +29,7 @@
 		newSiteDismiss,
 		newSiteOutput,
 		newSiteStatus,
+		openWpAdmin,
 		type NewSiteView,
 		type Step
 	} from '$lib/api';
@@ -174,7 +177,13 @@
 	{:else}
 		{#if result === 'added'}
 			<Alert tone="success" title="{view.target.name}.bas is ready">
-				<p>It is off. Turn it on to start {view.kind === 'node' ? 'its dev server' : 'its database, queue and Vite'}.</p>
+				<p>
+					It is off. Turn it on to start {view.kind === 'node'
+						? 'its dev server'
+						: view.kind === 'wordpress'
+							? 'it and its database'
+							: 'its database, queue and Vite'}.
+				</p>
 				{#snippet action()}
 					<div class="row">
 						<Button size="sm" variant="ghost" onclick={() => leave('/')}>Go to Sites</Button>
@@ -182,6 +191,29 @@
 					</div>
 				{/snippet}
 			</Alert>
+			{#if view.admin_password}
+				<!-- Shown once: dismissing the job (leaving this page) forgets it. -->
+				<div class="card">
+					<div class="card-head"><h3>WordPress admin</h3></div>
+					<div class="card-body stack-14 admin">
+						<dl class="admin-rows">
+							<dt>User</dt>
+							<dd class="mono">{view.admin_user}</dd>
+						</dl>
+						<CopyField label="Password" text={view.admin_password} strong testid="wp-password" />
+						<p class="muted small">Copy it now: locaDev does not keep it.</p>
+						<div class="row">
+							<Button
+								size="sm"
+								icon={ExternalLink}
+								onclick={() =>
+									openWpAdmin(view!.target.name).catch((e) => toast('bad', "The admin didn't open", errorMessage(e)))}
+								>Open admin</Button
+							>
+						</div>
+					</div>
+				</div>
+			{/if}
 		{:else if result === 'deleted'}
 			<Alert tone="info" title="The folder was deleted">
 				<p>Nothing of {view.target.name} is left.</p>
@@ -277,6 +309,19 @@
 	.mono {
 		font-family: var(--font-mono);
 		font-size: var(--text-xs);
+	}
+	.admin-rows {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 4px 16px;
+		margin: 0;
+	}
+	.admin-rows dt {
+		color: var(--text-muted);
+		font-size: var(--text-sm);
+	}
+	.admin-rows dd {
+		margin: 0;
 	}
 	.why {
 		white-space: pre-wrap;

@@ -6,7 +6,7 @@
 	import Button from 'family-ui/ui/Button.svelte';
 	import Modal from 'family-ui/ui/Modal.svelte';
 
-	export type NewKind = 'laravel' | 'node';
+	export type NewKind = 'laravel' | 'wordpress' | 'node';
 
 	interface Props {
 		open: boolean;
@@ -27,9 +27,9 @@
 			<FileCode size={20} aria-hidden="true" />
 			<span><b>Laravel site</b><span class="muted">A new Laravel app, with a starter kit if you like.</span></span>
 		</button>
-		<button type="button" class="choice" disabled aria-describedby="wp-soon">
+		<button type="button" class="choice" onclick={() => pick('wordpress')}>
 			<Newspaper size={20} aria-hidden="true" />
-			<span><b>WordPress site</b><span class="muted" id="wp-soon">Coming in the next update</span></span>
+			<span><b>WordPress site</b><span class="muted">A fresh WordPress, installed and ready to log in.</span></span>
 		</button>
 		<button type="button" class="choice" onclick={() => pick('node')}>
 			<Box size={20} aria-hidden="true" />

@@ -218,6 +218,7 @@ pub fn run() {
             wordpress::wp_restore,
             wordpress::wp_restore_dismiss,
             wordpress::wp_fix_address,
+            wordpress::open_wp_admin,
             newsite::new_site_status,
             newsite::new_site_output,
             newsite::cancel_new_site,

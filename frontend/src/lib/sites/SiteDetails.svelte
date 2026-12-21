@@ -40,6 +40,7 @@
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
+	import WordPressCard from '$lib/sites/WordPressCard.svelte';
 	import { update } from '$lib/update';
 
 	interface Props {
@@ -450,6 +451,10 @@
 
 		{#if rows?.envSwitch}
 			<EnvSwitchCard site={d} onchange={() => void load()} />
+		{/if}
+
+		{#if d.wordpress}
+			<WordPressCard site={d} onchange={() => void load()} />
 		{/if}
 
 		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />

@@ -485,6 +485,18 @@ pub fn wp_restore_dismiss(app: AppHandle, name: String) {
         .remove(&name);
 }
 
+/// Opens the site's wp-admin in the browser.
+#[tauri::command]
+pub async fn open_wp_admin(app: AppHandle, name: String) -> Result<(), String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let sites = state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        crate::open::open(&format!("https://{}.bas/wp-admin/", site.name))
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn wp_fix_address(app: AppHandle, name: String) -> Result<(), String> {
     blocking(move || {
