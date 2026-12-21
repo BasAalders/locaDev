@@ -79,6 +79,10 @@ export interface SiteDetails {
 	share_blocked: string | null;
 	/** WordPress sites only. */
 	wordpress: WpView | null;
+	/** "Run the scheduler" (Laravel). */
+	scheduler: boolean;
+	/** The Commands card's last command. */
+	command: CommandView | null;
 }
 
 /** One address setting in wp-config.php that is not the site's own. */
@@ -128,6 +132,105 @@ export const wpRestore = (name: string) => invoke<void>('wp_restore', { name });
 export const wpRestoreDismiss = (name: string) => invoke<void>('wp_restore_dismiss', { name });
 export const wpFixAddress = (name: string) => invoke<void>('wp_fix_address', { name });
 export const openWpAdmin = (name: string) => invoke<void>('open_wp_admin', { name });
+
+/** A script from package.json or composer.json. */
+export interface Script {
+	source: 'npm' | 'composer';
+	name: string;
+}
+
+export type SiteCommand =
+	| { kind: 'npm'; script: string }
+	| { kind: 'composer'; script: string }
+	| { kind: 'artisan'; line: string };
+
+export interface CommandView {
+	/** `npm run build`, `php artisan migrate`. */
+	label: string;
+	running: boolean;
+	/** null while running or when stopped. */
+	ok: boolean | null;
+	stopped: boolean;
+}
+
+export const siteScripts = (name: string) => invoke<Script[]>('site_scripts', { name });
+/** Output goes to the `command` tab of `site_output`; ends with `site-command-done`. */
+export const runSiteCommand = (name: string, command: SiteCommand) =>
+	invoke<void>('run_site_command', { name, command });
+export const stopSiteCommand = (name: string) => invoke<void>('stop_site_command', { name });
+/** A site row's git: branch (null = detached HEAD) and changed files. */
+export interface GitBrief {
+	branch: string | null;
+	changed: number;
+}
+
+export interface GitFile {
+	/** git's two status letters: " M", "??", "R ". */
+	code: string;
+	path: string;
+}
+
+export interface GitStatus {
+	branch: string | null;
+	upstream: string | null;
+	upstream_gone: boolean;
+	ahead: number;
+	behind: number;
+	no_commits: boolean;
+	changed: number;
+	/** The first 50. */
+	files: GitFile[];
+}
+
+export interface GitRun {
+	ok: boolean;
+	output: string;
+}
+
+/** Sites whose folder is a git repo; empty without git. */
+export const gitOverview = () => invoke<Record<string, GitBrief>>('git_overview');
+/** null: not a repo, or git is missing. */
+export const gitStatus = (name: string) => invoke<GitStatus | null>('git_status', { name });
+export const gitPull = (name: string) => invoke<GitRun>('git_pull', { name });
+export const gitFetch = (name: string) => invoke<GitRun>('git_fetch', { name });
+export interface Snapshot {
+	/** The file name: what restore and delete take. */
+	file: string;
+	db: string;
+	/** YYYYMMDD-HHMMSS, UTC. */
+	stamp: string;
+	label: string | null;
+	size: number;
+	/** Taken by Restore. */
+	auto: boolean;
+}
+
+export interface SnapView {
+	/** null: the site has no database on this PC. */
+	db: string | null;
+	snapshots: Snapshot[];
+	busy: boolean;
+}
+
+export const snapshotList = (name: string) => invoke<SnapView>('snapshot_list', { name });
+/** Returns the new file name. */
+export const snapshotTake = (name: string, label: string) => invoke<string>('snapshot_take', { name, label });
+export const snapshotRestore = (name: string, file: string) => invoke<void>('snapshot_restore', { name, file });
+export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
+export interface EnvOpen {
+	exists: boolean;
+	text: string;
+	/** Fingerprint of the file as opened; Save sends it back. */
+	hash: string;
+	/** No .env, but a .env.example to make one from. */
+	example: boolean;
+}
+
+export const envOpen = (name: string) => invoke<EnvOpen>('env_open', { name });
+/** Rejects with `{kind: 'changed'}` when the file changed on disk, or `{kind: 'error', message}`. Returns the new hash. */
+export const envSave = (name: string, text: string, hash: string) => invoke<string>('env_save', { name, text, hash });
+export const envCreate = (name: string) => invoke<EnvOpen>('env_create', { name });
+export const setSiteScheduler = (name: string, on: boolean) => invoke<void>('set_site_scheduler', { name, on });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */
 export interface EnvChange {

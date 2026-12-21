@@ -24,7 +24,9 @@
 	import { toast } from 'family-ui/stores/toast';
 	import { appearance, layoutFor } from '$lib/appearance/settings';
 	import {
+		gitOverview,
 		listSites,
+		type GitBrief,
 		newSiteStatus,
 		type Inside,
 		type NewSiteView,
@@ -45,6 +47,7 @@
 	import NewWpDialog from '$lib/sites/NewWpDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import SiteCard from '$lib/sites/SiteCard.svelte';
+	import GitBadge from '$lib/sites/GitBadge.svelte';
 	import KindBadge from '$lib/sites/KindBadge.svelte';
 	import SiteDetails from '$lib/sites/SiteDetails.svelte';
 	import { pickSelected } from '$lib/sites/layout';
@@ -90,6 +93,7 @@
 	function actions(site: SiteView) {
 		return {
 			site,
+			git: gitMap[site.name],
 			busy: !!busy[site.name],
 			updating: !!$update?.running,
 			ontoggle: (on: boolean) => toggle(site, on),
@@ -100,6 +104,16 @@
 			onphpstorm: () => act(() => openInPhpStorm(site.name), "PhpStorm didn't open"),
 			onremove: () => (removing = site)
 		};
+	}
+
+	// Git per site: read every 30 s while this page is open, and on focus.
+	let gitMap = $state<Record<string, GitBrief>>({});
+	async function loadGit() {
+		try {
+			gitMap = await gitOverview();
+		} catch {
+			// Without git nothing is shown; the next round tries again.
+		}
 	}
 
 	async function load() {
@@ -231,7 +245,15 @@
 				// load() shows the error.
 			}
 			await load();
+			void loadGit();
 		})();
+		const gitTimer = setInterval(() => void loadGit(), 30_000);
+		const onFocus = () => void loadGit();
+		window.addEventListener('focus', onFocus);
+		stops.push(() => {
+			clearInterval(gitTimer);
+			window.removeEventListener('focus', onFocus);
+		});
 		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
 		void listen('new-site-changed', () => void load()).then((u) => stops.push(u));
 		void listen<string>('site-error', (e) => toast('bad', 'A site could not be turned on', e.payload)).then((u) =>
@@ -345,6 +367,7 @@
 						<span class="dot" class:on={site.on} role="img" aria-label={site.on ? 'On' : 'Off'}></span>
 						<span class="split-name">{site.name}</span>
 						<KindBadge kind={site.kind} />
+						<GitBadge git={gitMap[site.name]} compact />
 						{#if site.share}<span class="split-badge">{site.share.state === 'on' ? 'shared' : site.share.state === 'starting' ? 'sharing…' : 'share stopped'}</span>{/if}
 					</button>
 				{/each}

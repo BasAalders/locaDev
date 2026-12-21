@@ -2,7 +2,7 @@
 //! its dev script, and whether `vendor`/`node_modules` are there.
 
 use crate::config::{Site, SiteKind};
-use crate::devscript::{DevPlan, Framework, dev_plan, framework, node_dev_proc};
+use crate::devscript::{DevPlan, DevProc, Framework, Program, dev_plan, framework, node_dev_proc};
 use crate::env::read_env;
 use crate::services::{Needs, Service, needs};
 use crate::wpconfig::WpDb;
@@ -53,10 +53,18 @@ pub fn inspect(site: &Site) -> SiteInfo {
     let has_artisan = path.join("artisan").is_file();
     let mut framework_seen = None;
     let (needs, dev) = match site.kind() {
-        SiteKind::Laravel => (
-            env_needs.unwrap_or_default(),
-            dev_plan(composer.as_deref(), has_artisan, has_npm_dev),
-        ),
+        SiteKind::Laravel => {
+            let mut dev = dev_plan(composer.as_deref(), has_artisan, has_npm_dev);
+            if site.scheduler && has_artisan {
+                dev.procs.push(DevProc {
+                    name: "scheduler".into(),
+                    program: Program::Php,
+                    args: ["artisan", "schedule:work"].map(String::from).to_vec(),
+                    env: vec![],
+                });
+            }
+            (env_needs.unwrap_or_default(), dev)
+        }
         SiteKind::Php => {
             let needs = env_needs.unwrap_or_else(|| {
                 let mut n = Needs::default();
@@ -115,7 +123,6 @@ pub fn inspect(site: &Site) -> SiteInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devscript::Program;
     use std::collections::BTreeSet;
 
     #[test]
@@ -274,6 +281,33 @@ mod tests {
         assert_eq!(i.needs, Needs::default());
         assert!(i.dev.procs.is_empty());
         assert!(!i.missing_vendor && !i.missing_node_modules);
+    }
+
+    #[test]
+    fn the_scheduler_runs_only_for_a_laravel_site_that_has_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("artisan"), "").unwrap();
+        let mut s = site_at(p, SiteKind::Laravel);
+        let names = |s: &Site| -> Vec<String> {
+            inspect(s)
+                .dev
+                .procs
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&s), ["queue"]);
+        s.scheduler = true;
+        let i = inspect(&s);
+        let sched = i.dev.procs.iter().find(|p| p.name == "scheduler").unwrap();
+        assert_eq!(sched.program, Program::Php);
+        assert_eq!(sched.args, ["artisan", "schedule:work"]);
+        s.kind = Some(SiteKind::Php);
+        assert!(names(&s).is_empty());
+        std::fs::remove_file(p.join("artisan")).unwrap();
+        s.kind = Some(SiteKind::Laravel);
+        assert!(!names(&s).contains(&"scheduler".to_string()));
     }
 
     #[test]

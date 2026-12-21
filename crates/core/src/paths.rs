@@ -49,6 +49,10 @@ impl DataDirs {
     pub fn backups(&self) -> PathBuf {
         self.root.join("backups")
     }
+    /// `snapshots\<site>\`: the site's database snapshots (M7 §2).
+    pub fn snapshots(&self, site: &str) -> PathBuf {
+        self.root.join("snapshots").join(site)
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
     pub fn nginx_prefix(&self) -> PathBuf {
         self.root.join("nginx")
@@ -90,5 +94,6 @@ mod tests {
     fn backups_live_in_the_data_folder() {
         let d = DataDirs::new("/data".into());
         assert_eq!(d.backups(), PathBuf::from("/data/backups"));
+        assert_eq!(d.snapshots("shop"), PathBuf::from("/data/snapshots/shop"));
     }
 }

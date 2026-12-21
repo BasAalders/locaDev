@@ -130,6 +130,8 @@ pub enum Holder {
     Databases,
     /// Bring in a database (and Put the old database back) while it runs.
     Import,
+    /// A database snapshot or restore, while it runs.
+    Snapshots,
 }
 
 pub struct Sites<E: Effects> {
@@ -631,6 +633,23 @@ impl<E: Effects> Sites<E> {
             return Ok(());
         }
         self.change_and_restart(name, |s| s.mariadb = on)
+            .map_err(|e| self.not_restarted(name, "was changed", e))
+    }
+
+    /// "Run the scheduler" (Laravel sites); an on site restarts.
+    pub fn set_scheduler(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name) else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.scheduler == on {
+            return Ok(());
+        }
+        if on && site.kind() != SiteKind::Laravel {
+            return Err(SiteError::Other(
+                "The scheduler is for Laravel sites only.".into(),
+            ));
+        }
+        self.change_and_restart(name, |s| s.scheduler = on)
             .map_err(|e| self.not_restarted(name, "was changed", e))
     }
 
@@ -1501,6 +1520,34 @@ mod tests {
         assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::MariaDb]));
         assert!(t.sites.effects.calls.contains(&"start mariadb".to_string()));
         assert!(saved(&t).sites[0].mariadb);
+    }
+
+    #[test]
+    fn set_scheduler_restarts_an_on_laravel_site_with_the_scheduler() {
+        let mut t = setup();
+        laravel(&t.projects.join("shop"), None);
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_scheduler("shop", true).unwrap();
+        assert!(
+            t.sites
+                .effects
+                .calls
+                .contains(&"dev shop queue,vite,scheduler".to_string()),
+            "{:?}",
+            t.sites.effects.calls
+        );
+        assert!(saved(&t).sites[0].scheduler);
+    }
+
+    #[test]
+    fn set_scheduler_only_for_laravel() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let e = t.sites.set_scheduler("shop", true).unwrap_err();
+        assert_eq!(e.to_string(), "The scheduler is for Laravel sites only.");
+        assert!(t.sites.set_scheduler("shop", false).is_ok());
     }
 
     #[test]

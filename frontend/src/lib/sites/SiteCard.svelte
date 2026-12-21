@@ -12,12 +12,15 @@
 	import Badge from 'family-ui/ui/Badge.svelte';
 	import KindBadge from './KindBadge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
-	import type { SiteView } from '$lib/api';
+	import type { GitBrief, SiteView } from '$lib/api';
+	import GitBadge from './GitBadge.svelte';
 	import { switchLabel } from './sites';
 	import { canShare, shareLabel } from './share';
 
 	interface Props {
 		site: SiteView;
+		/** Branch and changed files; undefined when not a git repo. */
+		git?: GitBrief;
 		/** A switch or remove is running for this site. */
 		busy: boolean;
 		/** An update is installing: no new shares. */
@@ -30,7 +33,7 @@
 		onphpstorm: () => void;
 		onremove: () => void;
 	}
-	let { site, busy, updating, ontoggle, onopen, onshare, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
+	let { site, git, busy, updating, ontoggle, onopen, onshare, onfolder, onterminal, onphpstorm, onremove }: Props = $props();
 	const details = $derived(`/site?name=${encodeURIComponent(site.name)}`);
 </script>
 
@@ -68,6 +71,7 @@
 	</div>
 
 	<p class="sc-path mono" title={site.path}>{site.path}</p>
+	{#if git}<div class="sc-git"><GitBadge {git} /></div>{/if}
 
 	<footer class="sc-acts">
 		<Button size="sm" variant="secondary" icon={ExternalLink} onclick={onopen} disabled={busy}>Open</Button>
@@ -88,6 +92,9 @@
 </article>
 
 <style>
+	.sc-git {
+		margin-top: -6px;
+	}
 	.site-card {
 		display: flex;
 		flex-direction: column;

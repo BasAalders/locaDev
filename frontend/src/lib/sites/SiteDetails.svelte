@@ -39,6 +39,10 @@
 	import { appendCapped, latest, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
+	import CommandsCard from '$lib/sites/CommandsCard.svelte';
+	import EnvEditor from '$lib/sites/EnvEditor.svelte';
+	import GitCard from '$lib/sites/GitCard.svelte';
+	import SnapshotsCard from '$lib/sites/SnapshotsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import WordPressCard from '$lib/sites/WordPressCard.svelte';
 	import { update } from '$lib/update';
@@ -117,7 +121,16 @@
 	let changing = $state<'kind' | 'mariadb' | null>(null);
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
-	const sections = $derived(siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress }));
+	// The Git card is drawn only for a repo; it says so once git answers.
+	let gitRepo = $state(false);
+	$effect(() => {
+		void d?.name;
+		gitRepo = false;
+	});
+	const hasDb = $derived(!!d?.services.some((s) => s.label === 'MariaDB'));
+	const sections = $derived(
+		siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress, git: gitRepo, snapshots: hasDb })
+	);
 
 	/** `undo` puts the control back when the change was refused: Svelte does
 	 * not write a value that did not change. */
@@ -341,10 +354,12 @@
 					<Button variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {name}" title="Open folder" onclick={() => act(() => openFolder(name), "The folder didn't open")} />
 					<Button variant="ghost" icon={SquareTerminal} iconOnly aria-label="Open terminal here for {name}" title="Open terminal here" onclick={() => act(() => openTerminal(name), "The terminal didn't open")} />
 					<Button variant="ghost" icon={Code} iconOnly aria-label="Open {name} in PhpStorm" title="Open in PhpStorm" onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")} />
+					{#key d.name}<EnvEditor site={d} compact onchange={() => void load()} />{/key}
 				{:else}
 					<Button variant="ghost" icon={FolderOpen} onclick={() => act(() => openFolder(name), "The folder didn't open")}>Folder</Button>
 					<Button variant="ghost" icon={SquareTerminal} onclick={() => act(() => openTerminal(name), "The terminal didn't open")}>Terminal</Button>
 					<Button variant="ghost" icon={Code} onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")}>PhpStorm</Button>
+					{#key d.name}<EnvEditor site={d} onchange={() => void load()} />{/key}
 				{/if}
 			</div>
 		{/if}
@@ -505,8 +520,14 @@
 			<div id="sec-env"><EnvSwitchCard site={d} onchange={() => void load()} /></div>
 		{/if}
 
-{#if d.wordpress}
+		{#if d.wordpress}
 			<div id="sec-wordpress"><WordPressCard site={d} onchange={() => void load()} /></div>
+		{/if}
+
+		<div id="sec-commands">{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}</div>
+		<div id="sec-git">{#key d.name}<GitCard name={d.name} onrepo={(yes) => (gitRepo = yes)} />{/key}</div>
+		{#if hasDb}
+			<div id="sec-snapshots">{#key d.name}<SnapshotsCard name={d.name} />{/key}</div>
 		{/if}
 
 		<div id="sec-share"><SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} /></div>
@@ -577,6 +598,10 @@
 		background: var(--bg);
 		border-bottom: 1px solid var(--border);
 		overflow-x: auto;
+	}
+	/* A card that draws nothing (Git for a folder that is no repo) takes no room. */
+	.details > [id^='sec-']:empty {
+		display: none;
 	}
 	.menu-top :global([id^='sec-']) {
 		scroll-margin-top: 64px;

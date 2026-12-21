@@ -572,6 +572,7 @@ mod tests {
             kind: None,
             mariadb: false,
             port: None,
+            scheduler: false,
         }
     }
 

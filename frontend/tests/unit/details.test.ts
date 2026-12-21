@@ -28,6 +28,8 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		framework: null,
 		share_blocked: null,
 		wordpress: null,
+		scheduler: false,
+		command: null,
 		...over
 	};
 }
