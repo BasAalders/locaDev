@@ -141,6 +141,10 @@ pub struct SiteDetails {
     pub share_blocked: Option<String>,
     /// WordPress sites only.
     pub wordpress: Option<crate::wordpress::WpView>,
+    /// "Run the scheduler" (Laravel).
+    pub scheduler: bool,
+    /// The Commands tab's last command.
+    pub command: Option<crate::sitecmds::CommandView>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -160,6 +164,7 @@ pub fn tab_path(
     match tab {
         "logs" => Ok(site.path.join("storage").join("logs").join("laravel.log")),
         "install" => Ok(dirs.site_logs(&site.name).join("install.log")),
+        locadev_core::sitecmd::COMMAND_TAB => Ok(dirs.site_logs(&site.name).join("command.log")),
         _ if plan.procs.iter().any(|p| p.name == tab) => {
             Ok(dirs.site_logs(&site.name).join(format!("{tab}.log")))
         }
@@ -216,6 +221,7 @@ mod tests {
             kind: None,
             mariadb: false,
             port: None,
+            scheduler: false,
         }
     }
 
@@ -236,6 +242,10 @@ mod tests {
         assert_eq!(
             tab_path(&d, &site(), &plan(), "install").unwrap(),
             d.site_logs("shop").join("install.log")
+        );
+        assert_eq!(
+            tab_path(&d, &site(), &plan(), "command").unwrap(),
+            d.site_logs("shop").join("command.log")
         );
     }
 
@@ -583,6 +593,8 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             framework: info.framework.map(|f| f.label().to_string()),
             share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),
             wordpress: crate::wordpress::wp_view(site, None),
+            scheduler: site.scheduler,
+            command: state.commands.view(&site.name),
         })
     })
     .await

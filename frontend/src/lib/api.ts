@@ -77,7 +77,38 @@ export interface SiteDetails {
 	framework: string | null;
 	/** Why Share is not offered for this site. */
 	share_blocked: string | null;
+	/** "Run the scheduler" (Laravel). */
+	scheduler: boolean;
+	/** The Commands card's last command. */
+	command: CommandView | null;
 }
+
+/** A script from package.json or composer.json. */
+export interface Script {
+	source: 'npm' | 'composer';
+	name: string;
+}
+
+export type SiteCommand =
+	| { kind: 'npm'; script: string }
+	| { kind: 'composer'; script: string }
+	| { kind: 'artisan'; line: string };
+
+export interface CommandView {
+	/** `npm run build`, `php artisan migrate`. */
+	label: string;
+	running: boolean;
+	/** null while running or when stopped. */
+	ok: boolean | null;
+	stopped: boolean;
+}
+
+export const siteScripts = (name: string) => invoke<Script[]>('site_scripts', { name });
+/** Output goes to the `command` tab of `site_output`; ends with `site-command-done`. */
+export const runSiteCommand = (name: string, command: SiteCommand) =>
+	invoke<void>('run_site_command', { name, command });
+export const stopSiteCommand = (name: string) => invoke<void>('stop_site_command', { name });
+export const setSiteScheduler = (name: string, on: boolean) => invoke<void>('set_site_scheduler', { name, on });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */
 export interface EnvChange {

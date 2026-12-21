@@ -287,7 +287,7 @@ fn path_str(p: &Path) -> String {
 
 /// The exe and arguments for `program args…`; npm and npx run as
 /// `node <cli.js>`, Composer as `php composer.phar`.
-fn command(
+pub(crate) fn command(
     dirs: &DataDirs,
     php: &str,
     program: Program,
@@ -351,7 +351,7 @@ pub fn wp_env(dirs: &DataDirs, php: &str, base_path: &OsStr) -> Vec<(String, Str
 }
 
 /// Tab names the details page uses itself; a process can't take them.
-const RESERVED: [&str; 3] = ["all", "logs", "install"];
+const RESERVED: [&str; 5] = ["all", "logs", "install", "scheduler", "command"];
 
 pub fn dev_plan(composer_json: Option<&str>, has_artisan: bool, has_npm_dev: bool) -> DevPlan {
     let mut plan = DevPlan::default();
@@ -790,6 +790,13 @@ mod tests {
         assert_eq!(names(&p), ["etc", "logs-2", "web"]);
     }
 
+    #[test]
+    fn the_scheduler_and_command_tabs_are_never_taken() {
+        let json = r#"{"scripts":{"dev":"concurrently --names=scheduler,command \"php artisan horizon\" \"node server.js\""}}"#;
+        let p = dev_plan(Some(json), true, true);
+        assert_eq!(names(&p), ["scheduler-2", "command-2"]);
+    }
+
     fn site() -> Site {
         Site {
             name: "shop".into(),
@@ -799,6 +806,7 @@ mod tests {
             kind: None,
             mariadb: false,
             port: None,
+            scheduler: false,
         }
     }
 

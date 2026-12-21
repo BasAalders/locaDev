@@ -40,6 +40,9 @@ pub struct Site {
     /// A Node site's dev server port (3100-3199), kept between runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Laravel: run `php artisan schedule:work` while the site is on (M7 §7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduler: bool,
 }
 
 impl Site {
@@ -55,6 +58,7 @@ impl Site {
             kind: None,
             mariadb: false,
             port: None,
+            scheduler: false,
         }
     }
 

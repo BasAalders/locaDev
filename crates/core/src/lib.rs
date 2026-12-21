@@ -34,6 +34,7 @@ pub mod setup;
 pub mod share;
 pub mod shims;
 pub mod shortcuts;
+pub mod sitecmd;
 pub mod sites;
 pub mod spawn;
 pub mod supervisor;

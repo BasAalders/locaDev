@@ -15,6 +15,7 @@ mod php;
 mod setup;
 mod share;
 mod shortcuts;
+mod sitecmds;
 mod sys;
 mod tray;
 pub mod update;
@@ -49,6 +50,8 @@ pub struct AppState {
     pub warnings: Mutex<Vec<String>>,
     /// The last Install run per site.
     pub installs: install::Installs,
+    /// The Commands tab's last command per site.
+    pub commands: sitecmds::Commands,
     /// The New Laravel site job, while it runs and until the window dismisses it.
     pub new_site: newsite::JobSlot,
     /// New site and Update: one at a time.
@@ -104,6 +107,7 @@ pub fn run() {
                 startup_error: Mutex::new(None),
                 warnings: Mutex::new(job_problem.into_iter().collect()),
                 installs: Default::default(),
+                commands: Default::default(),
                 new_site: Default::default(),
                 gate: Default::default(),
                 control_up: std::sync::atomic::AtomicBool::new(true),
@@ -188,6 +192,10 @@ pub fn run() {
             commands::set_site_kind,
             commands::set_site_mariadb,
             commands::set_env_switch,
+            sitecmds::site_scripts,
+            sitecmds::run_site_command,
+            sitecmds::stop_site_command,
+            sitecmds::set_site_scheduler,
             commands::open_site,
             commands::open_folder,
             commands::set_projects_dir,

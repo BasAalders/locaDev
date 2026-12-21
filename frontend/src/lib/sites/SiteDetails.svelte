@@ -39,6 +39,7 @@
 	import { appendCapped, latest, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
+	import CommandsCard from '$lib/sites/CommandsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import { update } from '$lib/update';
 
@@ -451,6 +452,8 @@
 		{#if rows?.envSwitch}
 			<EnvSwitchCard site={d} onchange={() => void load()} />
 		{/if}
+
+		{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}
 
 		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
 

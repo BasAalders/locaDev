@@ -27,6 +27,8 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		port: null,
 		framework: null,
 		share_blocked: null,
+		scheduler: false,
+		command: null,
 		...over
 	};
 }
