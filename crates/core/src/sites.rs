@@ -764,6 +764,11 @@ impl<E: Effects> Sites<E> {
                 "Dumps come from PHP: a Node site has none to send.".into(),
             ));
         }
+        if on && site.kind() == SiteKind::Proxy {
+            return Err(SiteError::Other(
+                "Dumps come from PHP: a Proxy site has none to send.".into(),
+            ));
+        }
         self.change_and_restart(name, |s| s.dumps = on)
             .map_err(|e| self.not_restarted(name, "was changed", e))
     }
@@ -1799,6 +1804,19 @@ mod tests {
                 .to_string(),
             "shop.bas is not a Proxy site."
         );
+    }
+
+    #[test]
+    fn m7a_and_m7c_switches_do_not_apply_to_a_proxy() {
+        let mut t = setup();
+        t.sites.add_proxy("api", 8080, &own()).unwrap();
+        let e = t.sites.set_dumps("api", true).unwrap_err().to_string();
+        assert!(e.contains("Proxy"), "{e}");
+        assert!(t.sites.set_scheduler("api", true).is_err());
+        let site = t.sites.cfg.site("api").unwrap();
+        assert!(!site.dumps && !site.scheduler);
+        let conf = std::fs::read_to_string(t.sites.vhost_file("api")).unwrap();
+        assert!(!conf.contains("VAR_DUMPER"), "{conf}");
     }
 
     #[test]

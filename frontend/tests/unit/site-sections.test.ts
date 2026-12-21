@@ -26,7 +26,10 @@ describe('siteSections', () => {
 		]);
 	});
 	it('adds Logs after Output when the site has logs', () => {
-		expect(siteSections({ envSwitch: false, logs: true }).map((s) => s.label)).toEqual(['Overview', 'Share', 'Output', 'Logs']);
+		expect(siteSections({ envSwitch: false, logs: true }).map((s) => s.label)).toEqual(['Overview', 'Commands', 'Share', 'Output', 'Logs']);
+	});
+	it('a Proxy site has no Commands, Git or Snapshots', () => {
+		expect(siteSections({ envSwitch: false, commands: false, logs: true }).map((s) => s.label)).toEqual(['Overview', 'Share', 'Output', 'Logs']);
 	});
 	it('every section has an element id of its own', () => {
 		const ids = siteSections({ envSwitch: true, wordpress: true, git: true, snapshots: true }).map((s) => s.id);

@@ -111,7 +111,7 @@ pub fn inspect(site: &Site) -> SiteInfo {
             )
         }
     };
-    if site.dumps && site.kind() != SiteKind::Node {
+    if site.dumps && !matches!(site.kind(), SiteKind::Node | SiteKind::Proxy) {
         needs.services.insert(Service::Dumps);
     }
     SiteInfo {
@@ -247,12 +247,14 @@ mod tests {
             SiteKind::Php,
             SiteKind::WordPress,
             SiteKind::Node,
+            SiteKind::Proxy,
         ] {
             let mut s = site_at(dir.path(), kind);
             assert!(!inspect(&s).needs.services.contains(&Service::Dumps));
             s.dumps = true;
             let has = inspect(&s).needs.services.contains(&Service::Dumps);
-            assert_eq!(has, kind != SiteKind::Node, "{kind:?}");
+            let php = !matches!(kind, SiteKind::Node | SiteKind::Proxy);
+            assert_eq!(has, php, "{kind:?}");
         }
     }
 

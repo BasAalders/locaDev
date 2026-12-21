@@ -119,6 +119,9 @@ pub fn command_spec(
     cmd: &SiteCommand,
     base_path: &OsStr,
 ) -> Result<ProcSpec, String> {
+    if site.kind() == crate::config::SiteKind::Proxy {
+        return Err("A Proxy site has no project to run commands in.".into());
+    }
     let known = |source: ScriptSource, name: &str| {
         scripts(&site.path)
             .iter()
@@ -262,6 +265,19 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn command_spec_refuses_a_proxy() {
+        let dir = folder(&[("package.json", r#"{"scripts":{"build":"vite build"}}"#)]);
+        let mut s = laravel(dir.path());
+        s.kind = Some(crate::config::SiteKind::Proxy);
+        let d = DataDirs::new("/data".into());
+        let cmd = SiteCommand::Npm {
+            script: "build".into(),
+        };
+        let e = command_spec(&d, &s, &cmd, std::ffi::OsStr::new("")).unwrap_err();
+        assert!(e.contains("Proxy"), "{e}");
     }
 
     #[test]

@@ -167,7 +167,14 @@
 	});
 	const hasDb = $derived(!!d?.services.some((s) => s.label === 'MariaDB'));
 	const sections = $derived(
-		siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress, git: gitRepo, snapshots: hasDb, logs: !!d?.logs?.length })
+		siteSections({
+			envSwitch: !!rows?.envSwitch,
+			wordpress: !!d?.wordpress,
+			commands: d?.kind !== 'proxy',
+			git: gitRepo && d?.kind !== 'proxy',
+			snapshots: hasDb && d?.kind !== 'proxy',
+			logs: !!d?.logs?.length
+		})
 	);
 
 	/** `undo` puts the control back when the change was refused: Svelte does
@@ -660,10 +667,13 @@
 			<div id="sec-wordpress"><WordPressCard site={d} onchange={() => void load()} /></div>
 		{/if}
 
-		<div id="sec-commands">{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}</div>
-		<div id="sec-git">{#key d.name}<GitCard name={d.name} onrepo={(yes) => (gitRepo = yes)} />{/key}</div>
-		{#if hasDb}
-			<div id="sec-snapshots">{#key d.name}<SnapshotsCard name={d.name} />{/key}</div>
+		{#if d.kind !== 'proxy'}
+			<!-- A Proxy has no project: no Commands, Git or Snapshots. -->
+			<div id="sec-commands">{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}</div>
+			<div id="sec-git">{#key d.name}<GitCard name={d.name} onrepo={(yes) => (gitRepo = yes)} />{/key}</div>
+			{#if hasDb}
+				<div id="sec-snapshots">{#key d.name}<SnapshotsCard name={d.name} />{/key}</div>
+			{/if}
 		{/if}
 
 		<div id="sec-share"><SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} /></div>

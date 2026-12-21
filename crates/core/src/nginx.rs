@@ -235,6 +235,20 @@ mod tests {
             let fmt = on.find(DUMP_PARAMS[0]).unwrap();
             assert!(php < params && params < fmt, "{on}");
             assert!(!on.contains("{{") && !off.contains("{{"));
+            // ...next to the site's own logs (M7b).
+            for c in [&on, &off] {
+                assert!(c.contains("logs/sites/shop/nginx-access.log"), "{c}");
+                assert!(c.contains("logs/sites/shop/nginx-error.log"), "{c}");
+            }
+        }
+        // Node and Proxy have no PHP block: no dump params even when asked.
+        for serve in [Serve::Node { port: 3100 }, Serve::Proxy { port: 8080 }] {
+            let c = render_site_on(&SiteCtx {
+                serve,
+                dumps: true,
+                ..ctx()
+            });
+            assert!(!c.contains("VAR_DUMPER"), "{serve:?}:\n{c}");
         }
     }
 
@@ -310,6 +324,12 @@ mod tests {
             Serve::Proxy { port: 8080 },
         ] {
             all.push(render_site_on(&SiteCtx { serve, ..ctx() }));
+            // Send dumps on (M7a) keeps the log lines (M7b).
+            all.push(render_site_on(&SiteCtx {
+                serve,
+                dumps: true,
+                ..ctx()
+            }));
         }
         for c in all {
             for want in [

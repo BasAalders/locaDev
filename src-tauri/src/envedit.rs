@@ -28,6 +28,7 @@ impl From<EnvError> for SaveError {
 fn editable(kind: SiteKind) -> Result<(), String> {
     match kind {
         SiteKind::WordPress => Err("WordPress sites keep their settings in wp-config.php.".into()),
+        SiteKind::Proxy => Err("A Proxy site has no project and no .env.".into()),
         _ => Ok(()),
     }
 }
@@ -111,6 +112,7 @@ mod tests {
         assert!(editable(SiteKind::Laravel).is_ok());
         assert!(editable(SiteKind::Php).is_ok());
         assert!(editable(SiteKind::Node).is_ok());
+        assert!(editable(SiteKind::Proxy).is_err());
         assert_eq!(
             editable(SiteKind::WordPress).unwrap_err(),
             "WordPress sites keep their settings in wp-config.php."
