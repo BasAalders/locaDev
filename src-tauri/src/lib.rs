@@ -4,6 +4,7 @@ mod certs;
 mod commands;
 mod control_server;
 mod databases;
+mod doctor;
 mod effects;
 pub mod hosts_helper;
 mod install;
@@ -244,6 +245,8 @@ pub fn run() {
             pathcmd::path_switch_on,
             pathcmd::path_fix_system,
             pathcmd::path_restore,
+            doctor::doctor_checks,
+            doctor::doctor_fix,
             logs::site_log,
             logs::clear_site_log,
             logs::open_site_log,

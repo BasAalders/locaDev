@@ -551,3 +551,15 @@ export const siteLog = (name: string, source: string, offset: number) =>
 	invoke<OutputChunk>('site_log', { name, source, offset });
 export const clearSiteLog = (name: string, source: string) => invoke<void>('clear_site_log', { name, source });
 export const openSiteLog = (name: string, source: string) => invoke<void>('open_site_log', { name, source });
+
+// Doctor (M7 feature 11).
+export type DoctorFix = 'restart-web-server' | 'write-hosts' | 'renew-certs' | 'set-up';
+export interface DoctorCheck {
+	id: string;
+	title: string;
+	state: 'ok' | 'warn' | 'problem';
+	detail: string;
+	fix: DoctorFix | null;
+}
+export const doctorChecks = () => invoke<DoctorCheck[]>('doctor_checks');
+export const doctorFix = (fix: DoctorFix) => invoke<void>('doctor_fix', { fix });

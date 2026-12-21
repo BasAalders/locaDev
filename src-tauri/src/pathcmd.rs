@@ -127,7 +127,7 @@ pub struct PathStatus {
     pub error: Option<String>,
 }
 
-fn tool_label(t: Tool) -> &'static str {
+pub(crate) fn tool_label(t: Tool) -> &'static str {
     match t {
         Tool::Php => "PHP",
         Tool::Composer => "Composer",

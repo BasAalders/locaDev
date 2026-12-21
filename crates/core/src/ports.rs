@@ -88,6 +88,8 @@ fn owner(port: u16, what: &str) -> Option<String> {
         "MariaDB" => "mariadb",
         "Meilisearch" => "meilisearch",
         "Mailpit (mail in)" | "Mailpit (inbox)" => "mailpit",
+        "Redis" => "redis",
+        "Dumps" => "dumps",
         _ if what.ends_with(".bas (Node)") => {
             let site = what.strip_suffix(".bas (Node)")?;
             return Some(crate::devscript::dev_proc_name(site, "dev"));
@@ -193,6 +195,25 @@ mod tests {
                 .filter(|(p, _)| *p == 6379)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn redis_and_dumps_are_ours_while_their_process_runs() {
+        let list = LATER_PORTS
+            .iter()
+            .map(|(p, w)| (*p, w.to_string()))
+            .collect();
+        let infos = classify(
+            list,
+            &["redis".to_string(), "dumps".to_string()],
+            47801,
+            true,
+            &[6379, 9912],
+        );
+        assert!(
+            infos.iter().all(|i| i.state == PortState::Ours),
+            "{infos:?}"
         );
     }
 

@@ -3,11 +3,13 @@
 
 pub mod autostart;
 pub mod cabundle;
+pub mod certinfo;
 pub mod config;
 pub mod control;
 pub mod db;
 pub mod dbclient;
 pub mod devscript;
+pub mod doctor;
 pub mod env;
 pub mod envfile;
 pub mod envswitch;

@@ -151,6 +151,21 @@ impl RealEffects {
         a
     }
 
+    /// `nginx -t` without changing anything (Doctor reads it).
+    pub fn nginx_check(&self) -> Result<(), String> {
+        run_capture(&self.nginx_exe(), &self.nginx_args(&["-t"]), &[])
+    }
+
+    /// Stops nginx (if it runs) and starts it again (Doctor's fix).
+    pub fn restart_nginx(&mut self) -> Result<(), String> {
+        self.nginx_check()
+            .map_err(|e| format!("nginx refuses its settings:\n{e}"))?;
+        if self.nginx_running() {
+            self.sup.stop(NGINX).map_err(|e| e.to_string())?;
+        }
+        self.start_nginx()
+    }
+
     pub fn nginx_running(&self) -> bool {
         self.sup
             .status()
@@ -273,7 +288,7 @@ impl Effects for RealEffects {
     }
 
     fn nginx_test(&mut self) -> Result<(), String> {
-        run_capture(&self.nginx_exe(), &self.nginx_args(&["-t"]), &[])
+        self.nginx_check()
     }
 
     fn nginx_reload(&mut self) -> Result<(), String> {
