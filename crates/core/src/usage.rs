@@ -55,7 +55,7 @@ pub fn group_of(name: &str) -> Option<GroupKey> {
         let site = rest.split_once(':')?.0;
         return (!site.is_empty()).then(|| GroupKey::Site(site.to_string()));
     }
-    [Service::MariaDb, Service::Meilisearch, Service::Mailpit]
+    Service::ALL
         .into_iter()
         .find(|s| proc_name(*s) == name)
         .map(GroupKey::Service)
@@ -182,6 +182,7 @@ mod tests {
             group_of("meilisearch"),
             Some(GroupKey::Service(Service::Meilisearch))
         );
+        assert_eq!(group_of("redis"), Some(GroupKey::Service(Service::Redis)));
         assert_eq!(
             group_of("mailpit"),
             Some(GroupKey::Service(Service::Mailpit))

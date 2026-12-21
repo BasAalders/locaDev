@@ -104,6 +104,8 @@ fn service_timeout(s: Service) -> Duration {
         Service::MariaDb => Duration::from_secs(20),
         Service::Meilisearch => Duration::from_secs(10),
         Service::Mailpit => Duration::from_secs(5),
+        Service::Redis => Duration::from_secs(10),
+        Service::Dumps => Duration::from_secs(5),
     }
 }
 
@@ -223,6 +225,18 @@ impl RealEffects {
         let name = proc_name(s);
         if self.is_running(name) {
             return Ok(());
+        }
+        if s == Service::Dumps {
+            if services::newest_php(&self.dirs).is_none() {
+                return Err("The dump server needs PHP: install a PHP version first.".into());
+            }
+            if !locadev_core::dumps::ready(&self.dirs) {
+                return Err(
+                    "VarDumper is missing: turn Send dumps to locaDev off and on again.".into(),
+                );
+            }
+            locadev_core::dumps::write_server(&self.dirs)
+                .map_err(|e| format!("could not write the dump server: {e}"))?;
         }
         let spec = services::spec(&self.dirs, s);
         if !spec.exe.is_file() {
@@ -586,6 +600,113 @@ exit 1
         let err = fx.start_service(Service::Meilisearch).unwrap_err();
         assert!(err.contains("Meilisearch is not installed yet"), "{err}");
         assert!(err.contains("Setup"), "{err}");
+    }
+
+    #[test]
+    fn a_dump_server_without_var_dumper_says_how_to_fix_it() {
+        let _ports = ports_lock();
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let php = fx.dirs.php("8.4");
+        std::fs::create_dir_all(&php).unwrap();
+        std::fs::write(php.join("php"), "").unwrap();
+        let err = fx.start_service(Service::Dumps).unwrap_err();
+        assert!(err.contains("Send dumps to locaDev"), "{err}");
+        assert!(running(&fx).is_empty());
+    }
+
+    #[test]
+    fn a_dump_server_without_php_says_so() {
+        let _ports = ports_lock();
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let err = fx.start_service(Service::Dumps).unwrap_err();
+        assert!(err.contains("needs PHP"), "{err}");
+    }
+
+    /// The real thing on Linux: Composer installs VarDumper with the app's
+    /// own command, the dump server starts from its spec, a PHP script's
+    /// `dump()` arrives in dumps.jsonl. Needs php, composer and the network:
+    /// `cargo test -p locadev --lib real_dump_round_trip -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_dump_round_trip() {
+        use locadev_core::dumps;
+        let _ports = ports_lock();
+        let (_d, mut fx) = fake_nginx("exit 0");
+        let ext = "/usr/lib/php/20230831";
+        let php = fx.dirs.php("8.3");
+        std::fs::create_dir_all(&php).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/php", php.join("php")).unwrap();
+        std::os::unix::fs::symlink(ext, php.join("ext")).unwrap();
+        let mods = [
+            "phar",
+            "mbstring",
+            "iconv",
+            "curl",
+            "ctype",
+            "tokenizer",
+            "zip",
+            "xml",
+            "dom",
+        ];
+        let ini: String = std::iter::once(format!("extension_dir={ext}\n"))
+            .chain(mods.iter().map(|m| format!("extension={m}\n")))
+            .collect();
+        std::fs::write(php.join("php.ini"), ini).unwrap();
+        std::fs::create_dir_all(fx.dirs.tool("composer")).unwrap();
+        std::fs::copy(
+            "/usr/local/bin/composer",
+            fx.dirs.tool("composer").join("composer.phar"),
+        )
+        .unwrap();
+
+        let spec =
+            crate::dumps::install_spec(&fx.dirs, &std::env::var_os("PATH").unwrap()).unwrap();
+        std::fs::create_dir_all(&spec.cwd).unwrap();
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let r = locadev_core::spawn::run_to_end(&spec, &never);
+        assert!(r.is_ok(), "{}", std::fs::read_to_string(&spec.log).unwrap());
+        assert!(dumps::ready(&fx.dirs));
+
+        fx.start_service(Service::Dumps).unwrap();
+        let client = fx.dirs.root.join("client.php");
+        std::fs::write(
+            &client,
+            format!(
+                "<?php require '{}/vendor/autoload.php'; dump(['hello' => 'locaDev']); echo 'sent';",
+                dumps::dir(&fx.dirs).display()
+            ),
+        )
+        .unwrap();
+        let out = Command::new("php")
+            .arg(&client)
+            .env("VAR_DUMPER_FORMAT", "server")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "sent",
+            "dumped in the page, not sent"
+        );
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            got = dumps::load(&dumps::log_file(&fx.dirs), &[]).unwrap();
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        fx.stop_service(Service::Dumps).unwrap();
+        assert_eq!(
+            got.len(),
+            1,
+            "{:?}",
+            last_lines(&fx.dirs.logs().join("dumps.log"), 5)
+        );
+        assert!(got[0].html.contains("locaDev"));
+        assert!(got[0].html.contains("<style"), "styles kept");
+        assert!(!got[0].html.contains("<script"), "scripts dropped");
+        assert_eq!(got[0].file, client.to_string_lossy());
+        assert_eq!(got[0].line, 1);
     }
 
     #[test]

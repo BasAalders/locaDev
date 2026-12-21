@@ -329,6 +329,7 @@ impl<E: Effects> Sites<E> {
                 _ => nginx::Serve::Php,
             },
             starting_page: self.starting_page_file(&site.name),
+            dumps: site.dumps,
         }
     }
 
@@ -650,6 +651,24 @@ impl<E: Effects> Sites<E> {
             ));
         }
         self.change_and_restart(name, |s| s.scheduler = on)
+            .map_err(|e| self.not_restarted(name, "was changed", e))
+    }
+
+    /// "Send dumps to locaDev" (PHP, Laravel and WordPress sites). An on
+    /// site restarts, so its nginx block and the dump server follow.
+    pub fn set_dumps(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name) else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.dumps == on {
+            return Ok(());
+        }
+        if on && site.kind() == SiteKind::Node {
+            return Err(SiteError::Other(
+                "Dumps come from PHP: a Node site has none to send.".into(),
+            ));
+        }
+        self.change_and_restart(name, |s| s.dumps = on)
             .map_err(|e| self.not_restarted(name, "was changed", e))
     }
 
@@ -1551,6 +1570,34 @@ mod tests {
     }
 
     #[test]
+    fn send_dumps_rewrites_an_on_site_and_starts_the_dump_server() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_dumps("shop", true).unwrap();
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(conf.contains("VAR_DUMPER_SERVER 127.0.0.1:9912"), "{conf}");
+        assert!(t.sites.effects.calls.contains(&"start dumps".to_string()));
+        assert!(saved(&t).sites[0].dumps);
+        t.sites.set_dumps("shop", false).unwrap();
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(!conf.contains("VAR_DUMPER"), "{conf}");
+        assert!(t.sites.effects.calls.contains(&"stop dumps".to_string()));
+        assert!(!saved(&t).sites[0].dumps);
+    }
+
+    #[test]
+    fn send_dumps_is_refused_for_node_sites() {
+        let mut t = setup();
+        node_site(&t.projects.join("app"));
+        t.sites.add(&t.projects.join("app"), None).unwrap();
+        let e = t.sites.set_dumps("app", true).unwrap_err().to_string();
+        assert!(e.contains("PHP"), "{e}");
+        assert!(!saved(&t).sites[0].dumps);
+    }
+
+    #[test]
     fn env_switch_only_for_laravel() {
         let mut t = setup();
         std::fs::write(t.projects.join("shop/.env"), SAIL_ENV).unwrap();
@@ -1751,6 +1798,22 @@ mod tests {
         );
         assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::MariaDb]));
         assert!(t.sites.dev_errors["shop"].is_empty());
+    }
+
+    #[test]
+    fn a_laravel_site_on_redis_starts_redis_and_stops_it_after() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("shop"),
+            Some("CACHE_STORE=redis\nREDIS_CLIENT=predis\n"),
+        );
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", true).unwrap();
+        assert!(t.sites.effects.calls.contains(&"start redis".to_string()));
+        assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::Redis]));
+        t.sites.set_on("shop", false).unwrap();
+        assert_eq!(t.sites.effects.calls.last().unwrap(), "stop redis");
     }
 
     #[test]

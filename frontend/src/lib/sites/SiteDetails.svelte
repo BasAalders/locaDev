@@ -21,9 +21,11 @@
 	import {
 		installDeps,
 		phpVersions,
+		phpXdebug,
 		setSitePhp,
 		setSiteKind,
 		setSiteMariadb,
+		setSiteDumps,
 		openFolder,
 		openInPhpStorm,
 		openTerminal,
@@ -45,6 +47,8 @@
 	import SnapshotsCard from '$lib/sites/SnapshotsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import WordPressCard from '$lib/sites/WordPressCard.svelte';
+	import XdebugSwitch from '$lib/php/XdebugSwitch.svelte';
+	import { XDEBUG_HOW, xdebugScope, xdebugStatus } from '$lib/php';
 	import { update } from '$lib/update';
 	import { optionOf } from 'family-ui/appearance/layout';
 	import { isFull } from 'family-ui/appearance/motion';
@@ -116,9 +120,40 @@
 		phpChanging = false;
 		await load();
 	}
+	// Xdebug of the site's PHP version: null while it loads.
+	let xdebug = $state<boolean | null>(null);
+	let xdebugError = $state(false);
+	let xdebugFor = '';
+	async function loadXdebug(minor: string) {
+		xdebugFor = minor;
+		try {
+			const on = await phpXdebug(minor);
+			if (xdebugFor === minor) {
+				xdebug = on;
+				xdebugError = false;
+			}
+		} catch {
+			if (xdebugFor === minor) xdebugError = true;
+		}
+	}
+	$effect(() => {
+		const minor = d?.php;
+		const php = !!d && d.kind !== 'node' && phpList.includes(d.php);
+		untrack(() => {
+			if (!php || !minor) {
+				xdebugFor = '';
+				xdebug = null;
+				return;
+			}
+			if (minor !== xdebugFor) {
+				xdebug = null;
+				void loadXdebug(minor);
+			}
+		});
+	});
 	let installing = $state<InstallWhich | null>(null);
 	// Type and the MariaDB switch: one change at a time; errors show under the card.
-	let changing = $state<'kind' | 'mariadb' | null>(null);
+	let changing = $state<'kind' | 'mariadb' | 'dumps' | null>(null);
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
 	// The Git card is drawn only for a repo; it says so once git answers.
@@ -134,7 +169,7 @@
 
 	/** `undo` puts the control back when the change was refused: Svelte does
 	 * not write a value that did not change. */
-	async function change(what: 'kind' | 'mariadb', f: () => Promise<void>, undo: () => void) {
+	async function change(what: 'kind' | 'mariadb' | 'dumps', f: () => Promise<void>, undo: () => void) {
 		changing = what;
 		changeError = null;
 		try {
@@ -157,6 +192,13 @@
 		const { name: n, mariadb: was } = d;
 		const on = el.checked;
 		void change('mariadb', () => setSiteMariadb(n, on), () => (el.checked = was));
+	}
+
+	function changeDumps(el: HTMLInputElement) {
+		if (!d) return;
+		const { name: n, dumps: was } = d;
+		const on = el.checked;
+		void change('dumps', () => setSiteDumps(n, on), () => (el.checked = was));
 	}
 
 	let tab = $state('All');
@@ -450,6 +492,38 @@
 						{#if phpChanging}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
 						<a class="small" href="/php">Manage versions</a>
 					</dd>
+					{#if d.kind !== 'node'}
+						<dt>Debugging</dt>
+						<dd class="debug">
+							{#if !phpList.includes(d.php)}
+								<!-- No Xdebug for a PHP that is not installed. -->
+							{:else if xdebugError}
+								<span class="muted">Xdebug's state could not be read.</span>
+							{:else if xdebug === null}
+								<Skeleton height="20px" width="220px" />
+							{:else}
+								<div>
+									<XdebugSwitch minor={d.php} on={xdebug} label={xdebugStatus(d.php, xdebug)} onchange={() => void loadXdebug(d!.php)} />
+									<p class="muted small note">{xdebugScope(d.php)} {XDEBUG_HOW}</p>
+								</div>
+							{/if}
+							<div>
+								<label class="switch-label">
+									<input
+										type="checkbox"
+										class="switch"
+										role="switch"
+										checked={d.dumps}
+										disabled={!!changing}
+										onchange={(e) => changeDumps(e.currentTarget)}
+									/>
+									Send dumps to locaDev
+									{#if changing === 'dumps'}<span class="faint small">{d.dumps ? 'Saving…' : 'Getting dumps ready…'}</span>{/if}
+								</label>
+								<p class="muted small note">dump() and dd() show on the <a href="/dumps">Dumps</a> page instead of in the page.</p>
+							</div>
+						</dd>
+					{/if}
 					<dt>Services</dt>
 					<dd class="chips">
 						{#if rows?.mariadbSwitch}
@@ -713,6 +787,14 @@
 		align-items: center;
 		gap: 8px;
 		font-size: var(--text-sm);
+	}
+	.debug {
+		display: grid;
+		gap: 10px;
+	}
+	.debug > div {
+		display: grid;
+		justify-items: start;
 	}
 	.chips {
 		display: flex;

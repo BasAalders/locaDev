@@ -16,7 +16,13 @@ pub struct SiteCtx {
     pub serve: Serve,
     /// Served while a Node site's dev server is not answering yet.
     pub starting_page: PathBuf,
+    /// PHP's `dump()` goes to locaDev's dump server (M7 design §4).
+    pub dumps: bool,
 }
+
+/// VarDumper reads these from `$_SERVER`; with no server listening it
+/// falls back to the normal in-page dump.
+const DUMP_PARAMS: &str = "        fastcgi_param VAR_DUMPER_FORMAT server;\n        fastcgi_param VAR_DUMPER_SERVER 127.0.0.1:9912;\n";
 
 /// What answers an on site: PHP, WordPress (PHP with its rules), or a
 /// Node dev server on `port`.
@@ -108,6 +114,7 @@ pub fn render_site_on(s: &SiteCtx) -> String {
             ("key", &q(&s.key)),
             ("root", &q(&s.root)),
             ("name", &s.name),
+            ("dumps", if s.dumps { DUMP_PARAMS } else { "" }),
         ],
     )
 }
@@ -154,6 +161,34 @@ mod tests {
             starting_page: PathBuf::from(
                 r"C:\Users\b\AppData\Local\locaDev\nginx\sites\shop.starting.html",
             ),
+            dumps: false,
+        }
+    }
+
+    const DUMP_PARAMS: [&str; 2] = [
+        "fastcgi_param VAR_DUMPER_FORMAT server;",
+        "fastcgi_param VAR_DUMPER_SERVER 127.0.0.1:9912;",
+    ];
+
+    #[test]
+    fn dumps_go_to_locadev_only_when_asked() {
+        for serve in [Serve::Php, Serve::WordPress] {
+            let off = render_site_on(&SiteCtx { serve, ..ctx() });
+            let on = render_site_on(&SiteCtx {
+                serve,
+                dumps: true,
+                ..ctx()
+            });
+            for p in DUMP_PARAMS {
+                assert!(!off.contains(p), "{serve:?} without dumps:\n{off}");
+                assert!(on.contains(p), "{serve:?} with dumps:\n{on}");
+            }
+            // Inside the PHP block, after fastcgi_params so they win.
+            let php = on.find("location ~ \\.php$").unwrap();
+            let params = on.find("include fastcgi_params;").unwrap();
+            let fmt = on.find(DUMP_PARAMS[0]).unwrap();
+            assert!(php < params && params < fmt, "{on}");
+            assert!(!on.contains("{{") && !off.contains("{{"));
         }
     }
 

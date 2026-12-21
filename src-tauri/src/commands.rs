@@ -25,7 +25,7 @@ pub struct SiteView {
     pub php: String,
     pub kind: SiteKind,
     pub on: bool,
-    /// The services its `.env` asks for ("MariaDB", "Meilisearch").
+    /// The services its `.env` asks for ("MariaDB", "Meilisearch", "Redis").
     pub services: Vec<String>,
     pub share: Option<crate::share::ShareView>,
 }
@@ -133,6 +133,8 @@ pub struct SiteDetails {
     pub kind: SiteKind,
     /// "Start MariaDB with this site".
     pub mariadb: bool,
+    /// "Send dumps to locaDev".
+    pub dumps: bool,
     /// A Node site's dev server port.
     pub port: Option<u16>,
     /// A Node site's framework: "Next.js", "Nuxt", "Vite" or "unknown".
@@ -222,6 +224,7 @@ mod tests {
             mariadb: false,
             port: None,
             scheduler: false,
+            dumps: false,
         }
     }
 
@@ -589,6 +592,7 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             env_switch: locadev_core::envswitch::status(&sites.dirs, site),
             kind: site.kind(),
             mariadb: site.mariadb,
+            dumps: site.dumps,
             port: site.port,
             framework: info.framework.map(|f| f.label().to_string()),
             share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),

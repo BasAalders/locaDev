@@ -40,6 +40,8 @@ pub fn port_list(
         (7700, "Meilisearch"),
         (1025, "Mailpit (mail in)"),
         (8025, "Mailpit (inbox)"),
+        (6379, "Redis"),
+        (9912, "Dump server"),
     ]
     .into_iter()
     .map(|(p, w)| (p, w.to_string()))
@@ -65,6 +67,8 @@ fn owner(port: u16, what: &str) -> Option<String> {
         "Web server" => "nginx",
         "MariaDB" => "mariadb",
         "Meilisearch" => "meilisearch",
+        "Redis" => "redis",
+        "Dump server" => "dumps",
         "Mailpit (mail in)" | "Mailpit (inbox)" => "mailpit",
         _ if what.ends_with(".bas (Node)") => {
             let site = what.strip_suffix(".bas (Node)")?;
@@ -124,11 +128,13 @@ mod tests {
         assert_eq!(what(7700), Some("Meilisearch"));
         assert_eq!(what(1025), Some("Mailpit (mail in)"));
         assert_eq!(what(8025), Some("Mailpit (inbox)"));
+        assert_eq!(what(6379), Some("Redis"));
+        assert_eq!(what(9912), Some("Dump server"));
         assert_eq!(what(47801), Some("locaDev (Turn on button)"));
         for p in 9840..=9843 {
             assert_eq!(what(p), Some("PHP 8.4 workers"));
         }
-        assert_eq!(list.len(), 11);
+        assert_eq!(list.len(), 13);
     }
 
     #[test]
@@ -157,7 +163,12 @@ mod tests {
     #[test]
     fn classify_names_ours_free_and_taken() {
         let list = port_list(&["8.4".to_string()], 47801, &[]);
-        let running = vec!["nginx".to_string(), "php-8.4-1".to_string()];
+        let running = vec![
+            "nginx".to_string(),
+            "php-8.4-1".to_string(),
+            "redis".to_string(),
+            "dumps".to_string(),
+        ];
         let infos = classify(list, &running, 47801, true, &[80, 443, 3306, 9841, 47801]);
         let state = |p: u16| infos.iter().find(|i| i.port == p).unwrap().state;
         assert_eq!(state(80), PortState::Ours);
@@ -166,6 +177,8 @@ mod tests {
         assert_eq!(state(8025), PortState::Free);
         assert_eq!(state(9841), PortState::Ours);
         assert_eq!(state(9840), PortState::Free);
+        assert_eq!(state(6379), PortState::Ours);
+        assert_eq!(state(9912), PortState::Ours);
         assert_eq!(state(47801), PortState::Ours);
         let infos = classify(port_list(&[], 47801, &[]), &[], 47801, false, &[47801]);
         assert_eq!(

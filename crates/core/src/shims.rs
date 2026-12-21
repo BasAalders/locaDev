@@ -161,6 +161,7 @@ mod tests {
             mariadb: false,
             port: None,
             scheduler: false,
+            dumps: false,
         }
     }
 

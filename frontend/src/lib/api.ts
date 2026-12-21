@@ -11,7 +11,7 @@ export interface SiteView {
 	php: string;
 	kind: SiteKind;
 	on: boolean;
-	/** Services its .env asks for: "MariaDB", "Meilisearch". */
+	/** Services its .env asks for: "MariaDB", "Meilisearch", "Redis". */
 	services: string[];
 	share: ShareView | null;
 }
@@ -69,6 +69,8 @@ export interface SiteDetails {
 	/** The .env switch (design §6.12). */
 	env_switch: EnvSwitch;
 	kind: SiteKind;
+	/** "Send dumps to locaDev". */
+	dumps: boolean;
 	/** "Start MariaDB with this site". */
 	mariadb: boolean;
 	/** A Node site's dev server port; null until it first turns on. */
@@ -322,6 +324,21 @@ export const removeSite = (name: string) => invoke<void>('remove_site', { name }
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 export const setSiteKind = (name: string, kind: SiteKind) => invoke<void>('set_site_kind', { name, kind });
 export const setSiteMariadb = (name: string, on: boolean) => invoke<void>('set_site_mariadb', { name, on });
+export const setSiteDumps = (name: string, on: boolean) => invoke<void>('set_site_dumps', { name, on });
+
+/** One dump() from a site (crates/core/src/dumps.rs). */
+export interface Dump {
+	/** The site's name without `.bas`, when known. */
+	site: string | null;
+	file: string;
+	line: number;
+	/** Unix seconds. */
+	time: number;
+	/** VarDumper's HTML. */
+	html: string;
+}
+export const dumpsList = () => invoke<Dump[]>('dumps_list');
+export const dumpsClear = () => invoke<void>('dumps_clear');
 /** Returns the keys Restore left because the owner changed them. */
 export const setEnvSwitch = (name: string, on: boolean) => invoke<string[]>('set_env_switch', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
@@ -555,6 +572,8 @@ export interface PhpVersion {
 	minor: string;
 	/** `8.4.15`, from php.exe; null when it could not be read. */
 	version: string | null;
+	/** php.ini loads Xdebug. */
+	xdebug: boolean;
 	default: boolean;
 	sites: string[];
 	on_sites: string[];
@@ -625,6 +644,8 @@ export const phpExtensionSet = (minor: string, name: string, on: boolean) =>
 	invoke<void>('php_extension_set', { minor, name, on });
 export const phpIniEdit = (minor: string) => invoke<void>('php_ini_edit', { minor });
 export const phpRestart = (minor: string) => invoke<void>('php_restart', { minor });
+export const phpXdebug = (minor: string) => invoke<boolean>('php_xdebug', { minor });
+export const phpSetXdebug = (minor: string, on: boolean) => invoke<void>('php_set_xdebug', { minor, on });
 export const buildShims = () => invoke<void>('build_shims');
 export const pathStatus = () => invoke<PathStatus>('path_status');
 export const pathSwitchOn = () => invoke<void>('path_switch_on');
