@@ -1,0 +1,11 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.databases-list",
+  "page": "databases",
+  "name": "List",
+  "description": "One row per database",
+  "options": {
+    "view": "list"
+  }
+}

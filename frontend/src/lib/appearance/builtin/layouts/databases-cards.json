@@ -1,0 +1,11 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.databases-cards",
+  "page": "databases",
+  "name": "Cards",
+  "description": "One card per database",
+  "options": {
+    "view": "cards"
+  }
+}

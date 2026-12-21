@@ -1,5 +1,6 @@
 <script lang="ts">
-	// The window: the sidebar (main pages, Tools, Settings at the foot) and the page.
+	// The window: the sidebar (main pages, Tools, Settings at the foot), the
+	// top bar (search, theme), the page, and the Ctrl+K command palette.
 	import '../app.css';
 	import { onMount, type Snippet } from 'svelte';
 	import { page } from '$app/state';
@@ -7,11 +8,28 @@
 	import { NAV_FOOT, NAV_GROUPS, isCurrent, pageTitle, type NavItem } from '$lib/nav';
 	import { update, watchUpdate } from '$lib/update';
 	import Toast from 'family-ui/ui/Toast.svelte';
+	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
+	import CommandPalette from '$lib/ui/CommandPalette.svelte';
+	import TopBar from '$lib/ui/TopBar.svelte';
+	import { paletteOpen, sidebarCollapsed } from '$lib/stores/ui';
 
 	let { children }: { children: Snippet } = $props();
 	const title = $derived(pageTitle(page.url.pathname));
 	// Navigation "Top" puts the same items in one row above the page.
 	const top = $derived($appearance.nav === 'top');
+	// Only a full sidebar collapses; the rail is always narrow.
+	const side = $derived($appearance.nav === 'left' || $appearance.nav === 'right');
+	const collapseLabel = $derived($sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar');
+
+	function onKeydown(e: KeyboardEvent) {
+		if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+			e.preventDefault();
+			paletteOpen.update((o) => !o);
+		} else if (e.key === 'Escape' && $paletteOpen) {
+			paletteOpen.set(false);
+		}
+	}
 
 	onMount(() => {
 		const stopAppearance = startAppearance();
@@ -28,7 +46,7 @@
 	<a
 		class="nav-item"
 		href={item.href}
-		title={$appearance.nav === 'rail' || $appearance.nav === 'top' ? item.label : undefined}
+		title={$appearance.nav === 'rail' || $appearance.nav === 'top' || (side && $sidebarCollapsed) ? item.label : undefined}
 		aria-current={isCurrent(item.href, page.url.pathname) ? 'page' : undefined}
 	>
 		<Icon /><span class="hide-c">{item.label}</span>
@@ -38,6 +56,7 @@
 	</a>
 {/snippet}
 
+<svelte:window onkeydown={onKeydown} />
 <svelte:head><title>{title} · locaDev</title></svelte:head>
 
 {#snippet logo()}
@@ -46,7 +65,7 @@
 	</svg>
 {/snippet}
 
-<div class="app">
+<div class={['app', $paletteOpen && 'pal-open']} data-collapsed={side && $sidebarCollapsed}>
 	{#if top}
 		<header class="topnav">
 			<a class="tn-brand" href="/" title="locaDev">{@render logo()}<span class="sr-only">locaDev</span></a>
@@ -80,19 +99,30 @@
 					{/each}
 				{/each}
 			</nav>
-			<nav class="sb-foot nav-foot" aria-label="App">
-				{#each NAV_FOOT as item (item.href)}
-					{@render navItem(item)}
-				{/each}
-			</nav>
+			<div class="sb-foot nav-foot">
+				<nav class="nav-foot" aria-label="App">
+					{#each NAV_FOOT as item (item.href)}
+						{@render navItem(item)}
+					{/each}
+				</nav>
+				{#if side}
+					<button type="button" class="nav-item sb-collapse" aria-label={collapseLabel} title={collapseLabel} onclick={() => sidebarCollapsed.update((c) => !c)}>
+						{#if $sidebarCollapsed}<PanelLeftOpen />{:else}<PanelLeftClose />{/if}<span class="hide-c">Collapse</span>
+					</button>
+				{/if}
+			</div>
 		</aside>
 		{/if}
 		<div class="app-main">
+			<TopBar {title} />
 			<div class="app-scroll">
 				<main>{@render children()}</main>
 			</div>
 		</div>
 	</div>
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="scrim" onclick={() => paletteOpen.set(false)}></div>
+	<CommandPalette />
 </div>
 <Toast />
 
@@ -101,6 +131,9 @@
 	.nav-foot {
 		display: grid;
 		gap: 2px;
+	}
+	.sb-collapse {
+		color: var(--text-faint);
 	}
 	/* Top: the row scrolls sideways when the window is too narrow for it. */
 	.tn-scroll {

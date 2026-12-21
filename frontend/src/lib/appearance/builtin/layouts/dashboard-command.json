@@ -1,0 +1,50 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.dashboard-command",
+  "page": "dashboard",
+  "name": "Command center",
+  "description": "Everything at a glance, the table up front",
+  "grid": {
+    "columns": 4,
+    "rows": [
+      [
+        "usage",
+        "usage",
+        "cpu",
+        "mem"
+      ],
+      [
+        "usage",
+        "usage",
+        "sites",
+        "services"
+      ],
+      [
+        "usage",
+        "usage",
+        "cpuchart",
+        "cpuchart"
+      ],
+      [
+        "usage",
+        "usage",
+        "memchart",
+        "memchart"
+      ]
+    ]
+  },
+  "phone": [
+    "cpu",
+    "mem",
+    "sites",
+    "services",
+    "usage",
+    "cpuchart",
+    "memchart"
+  ],
+  "variants": {
+    "usage": "compact"
+  },
+  "options": {}
+}

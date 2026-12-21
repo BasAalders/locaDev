@@ -1,0 +1,12 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.site-side",
+  "page": "site",
+  "name": "Side menu",
+  "description": "Sections listed on the left",
+  "options": {
+    "tabs": "side",
+    "header": "simple"
+  }
+}

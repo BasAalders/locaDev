@@ -2,7 +2,7 @@
 	// Sites: Add folder, then the sites in the chosen layout (design §6.14):
 	// List (mockup A, a row each), Cards (B) or Split (C: the list on the
 	// left, the chosen site's details on the right).
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listen } from '@tauri-apps/api/event';
@@ -202,6 +202,20 @@
 		await load();
 	}
 
+	// "New site" on the empty /new page and in the command palette come here
+	// with ?new=1; "Add folder" in the palette with ?add=1. Also while this
+	// page is already open, so it follows the URL, not only the first visit.
+	$effect(() => {
+		const q = page.url.searchParams;
+		const want = q.get('new') === '1' ? 'new' : q.get('add') === '1' ? 'add' : null;
+		if (!want) return;
+		untrack(() => {
+			void goto('/', { replaceState: true, noScroll: true });
+			if (want === 'new') newOpen = true;
+			else void chooseFolder();
+		});
+	});
+
 	onMount(() => {
 		const stops: Array<() => void> = [];
 		void (async () => {
@@ -218,11 +232,6 @@
 		})();
 		void listen('sites-changed', () => void load()).then((u) => stops.push(u));
 		void listen('new-site-changed', () => void load()).then((u) => stops.push(u));
-		// "New site" on the empty /new page comes here with ?new=1.
-		if (page.url.searchParams.get('new') === '1') {
-			newOpen = true;
-			void goto('/', { replaceState: true, noScroll: true });
-		}
 		void listen<string>('site-error', (e) => toast('bad', 'A site could not be turned on', e.payload)).then((u) =>
 			stops.push(u)
 		);

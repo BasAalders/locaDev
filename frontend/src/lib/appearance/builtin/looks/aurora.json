@@ -1,0 +1,22 @@
+{
+  "kind": "vpsm.look",
+  "schema": 1,
+  "id": "builtin.aurora",
+  "name": "Aurora",
+  "description": "Gradient tiles and glass on violet",
+  "theme": "builtin.aurora",
+  "nav": "left",
+  "surfaces": {
+    "card": "glass",
+    "tile": "gradient",
+    "table": "lines",
+    "radius": "round",
+    "density": "comfortable",
+    "font": "m"
+  },
+  "layouts": {
+    "dashboard": "builtin.dashboard-tiles",
+    "sites": "builtin.sites-cards",
+    "site": "builtin.site-hero"
+  }
+}

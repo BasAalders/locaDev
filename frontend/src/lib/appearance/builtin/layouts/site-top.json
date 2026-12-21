@@ -1,0 +1,12 @@
+{
+  "kind": "vpsm.layout",
+  "schema": 1,
+  "id": "builtin.site-top",
+  "page": "site",
+  "name": "Menu on top",
+  "description": "Sections as a row above",
+  "options": {
+    "tabs": "top",
+    "header": "simple"
+  }
+}
