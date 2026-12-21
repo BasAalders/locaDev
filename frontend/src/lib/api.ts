@@ -375,6 +375,8 @@ export interface PhpVersion {
 	minor: string;
 	/** `8.4.15`, from php.exe; null when it could not be read. */
 	version: string | null;
+	/** php.ini loads Xdebug. */
+	xdebug: boolean;
 	default: boolean;
 	sites: string[];
 	on_sites: string[];
@@ -445,6 +447,8 @@ export const phpExtensionSet = (minor: string, name: string, on: boolean) =>
 	invoke<void>('php_extension_set', { minor, name, on });
 export const phpIniEdit = (minor: string) => invoke<void>('php_ini_edit', { minor });
 export const phpRestart = (minor: string) => invoke<void>('php_restart', { minor });
+export const phpXdebug = (minor: string) => invoke<boolean>('php_xdebug', { minor });
+export const phpSetXdebug = (minor: string, on: boolean) => invoke<void>('php_set_xdebug', { minor, on });
 export const buildShims = () => invoke<void>('build_shims');
 export const pathStatus = () => invoke<PathStatus>('path_status');
 export const pathSwitchOn = () => invoke<void>('path_switch_on');

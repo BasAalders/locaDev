@@ -8,6 +8,8 @@ pub struct PhpVersion {
     pub minor: String,
     /// `8.4.15`, read from `php.exe`; `None` when it could not be read.
     pub version: Option<String>,
+    /// php.ini loads Xdebug (the PHP page's switch).
+    pub xdebug: bool,
     pub default: bool,
     /// Sites set to this version, sorted.
     pub sites: Vec<String>,
@@ -78,6 +80,7 @@ mod tests {
 
     fn v(default: bool, sites: &[&str], on: &[&str]) -> PhpVersion {
         PhpVersion {
+            xdebug: false,
             minor: "8.3".into(),
             version: Some("8.3.28".into()),
             default,

@@ -234,6 +234,8 @@ pub fn run() {
             php::php_ini,
             php::php_ini_set,
             php::php_extension_set,
+            php::php_set_xdebug,
+            php::php_xdebug,
             php::php_ini_edit,
             php::php_restart,
             php::build_shims,

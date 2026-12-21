@@ -8,9 +8,11 @@ use locadev_core::gate::Work;
 use locadev_core::paths::DataDirs;
 use locadev_core::phpini::{self, Extension, IniSettings};
 use locadev_core::phpmgr::{PhpVersion, can_remove, can_update, newer_patch};
-use locadev_core::setup::{ensure_php_ini, exe_name, install_tool_keep};
+use locadev_core::setup::{
+    ensure_php_ini, exe_name, install_tool_keep, install_xdebug, xdebug_file,
+};
 use locadev_core::shims;
-use locadev_core::tools::{php_from_releases_json, php_minors};
+use locadev_core::tools::{php_from_releases_json, php_minors, xdebug_dll};
 use locadev_core::update::Cmd;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -115,9 +117,11 @@ fn version_row<E: locadev_core::sites::Effects>(
         .map(|s| s.name.clone())
         .collect();
     users.sort();
+    let ini = std::fs::read_to_string(ini_path(&sites.dirs, minor)).unwrap_or_default();
     PhpVersion {
         minor: minor.to_string(),
         version: None,
+        xdebug: phpini::xdebug_on(&ini),
         default: sites.cfg.settings.default_php == minor,
         sites: users,
         on_sites: sites.on_sites_using(minor),
@@ -210,8 +214,15 @@ fn fetch_and_install(app: &AppHandle, minor: &str, check: bool) -> Result<(), St
         if check {
             can_update(&version_row(&sites, minor))?;
         }
-        install_tool_keep(&dirs, &spec, Some(minor), &bytes, &["php.ini"])
-            .map_err(|e| format!("{e:#}"))?;
+        // Xdebug fits every patch of its minor, and php.ini may load it.
+        install_tool_keep(
+            &dirs,
+            &spec,
+            Some(minor),
+            &bytes,
+            &["php.ini", "ext/php_xdebug.dll"],
+        )
+        .map_err(|e| format!("{e:#}"))?;
     }
     ensure_php_ini(&dirs, minor).map_err(|e| format!("could not write php.ini: {e:#}"))?;
     let _ = app.emit("php-progress", Progress { done: 1, ..p });
@@ -431,6 +442,66 @@ pub async fn php_extension_set(
     .await
 }
 
+/// Puts Xdebug for PHP `minor` in its `ext` folder, downloading it with
+/// `fetch` only when it is not there yet.
+fn ensure_xdebug(
+    dirs: &DataDirs,
+    minor: &str,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    installed(dirs, minor)?;
+    if xdebug_file(dirs, minor).is_file() {
+        return Ok(());
+    }
+    let spec = xdebug_dll(minor).map_err(|e| e.to_string())?;
+    let bytes = fetch(&spec.url)?;
+    install_xdebug(dirs, minor, &spec, &bytes).map_err(|e| format!("{e:#}"))
+}
+
+/// Whether PHP `minor` loads Xdebug (the site details page).
+#[tauri::command]
+pub async fn php_xdebug(app: AppHandle, minor: String) -> Result<bool, String> {
+    read_sites(app, move |_, sites| {
+        installed(&sites.dirs, &minor)?;
+        let ini = std::fs::read_to_string(ini_path(&sites.dirs, &minor)).unwrap_or_default();
+        Ok(phpini::xdebug_on(&ini))
+    })
+    .await
+}
+
+/// The Xdebug switch: downloads Xdebug the first time, writes php.ini
+/// (checked with `php -m`), and restarts the version's PHP.
+#[tauri::command]
+pub async fn php_set_xdebug(app: AppHandle, minor: String, on: bool) -> Result<(), String> {
+    if on {
+        let fetch_app = app.clone();
+        let fetch_minor = minor.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = fetch_app.state::<AppState>();
+            let _pass = state.gate.begin(Work::Php).map_err(gate_message)?;
+            let dirs = state
+                .sites
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .dirs
+                .clone();
+            ensure_xdebug(&dirs, &fetch_minor, |url| {
+                let p = Progress {
+                    step: "Xdebug".into(),
+                    done: 0,
+                    total: 1,
+                    bytes: 0,
+                    size: 0,
+                };
+                download(&fetch_app, url, p, "php-progress")
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    change_ini(app, minor, move |old| Ok(phpini::set_xdebug(old, on))).await
+}
+
 /// Opens `php.ini` in Notepad, outside the app's Job Object.
 #[tauri::command]
 pub async fn php_ini_edit(app: AppHandle, minor: String) -> Result<(), String> {
@@ -533,6 +604,51 @@ mod tests {
         let p = dir.path().join("php.ini");
         std::fs::write(&p, text).unwrap();
         (dir, p)
+    }
+
+    fn php_84(tmp: &tempfile::TempDir) -> DataDirs {
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        std::fs::create_dir_all(dirs.php("8.4").join("ext")).unwrap();
+        std::fs::write(dirs.php("8.4").join(exe_name("php")), "").unwrap();
+        dirs
+    }
+
+    #[test]
+    fn xdebug_is_downloaded_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = php_84(&tmp);
+        let fetched = std::cell::RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            fetched.borrow_mut().push(url.to_string());
+            Ok(b"dll".to_vec())
+        };
+        ensure_xdebug(&dirs, "8.4", fetch).unwrap();
+        ensure_xdebug(&dirs, "8.4", fetch).unwrap();
+        assert_eq!(fetched.borrow().len(), 1, "{:?}", fetched.borrow());
+        assert!(fetched.borrow()[0].contains("8.4-nts-vs17-x86_64.dll"));
+        assert_eq!(std::fs::read(xdebug_file(&dirs, "8.4")).unwrap(), b"dll");
+    }
+
+    #[test]
+    fn xdebug_for_a_missing_or_unknown_php_fetches_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = php_84(&tmp);
+        let fetch = |_: &str| -> Result<Vec<u8>, String> { panic!("fetched") };
+        assert!(
+            ensure_xdebug(&dirs, "8.3", fetch)
+                .unwrap_err()
+                .contains("not installed")
+        );
+        assert!(ensure_xdebug(&dirs, "../8.4", fetch).is_err());
+    }
+
+    #[test]
+    fn a_failed_xdebug_download_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = php_84(&tmp);
+        let e = ensure_xdebug(&dirs, "8.4", |_| Err("could not download x".into())).unwrap_err();
+        assert!(e.contains("could not download"), "{e}");
+        assert!(!xdebug_file(&dirs, "8.4").exists());
     }
 
     #[test]

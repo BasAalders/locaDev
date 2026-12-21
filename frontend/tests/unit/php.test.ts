@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { removeBlock, sizeOk, toolLabel, updateBlock } from '../../src/lib/php';
+import { removeBlock, sizeOk, toolLabel, updateBlock, xdebugStatus, xdebugScope } from '../../src/lib/php';
 import type { FoundView, PhpVersion } from '../../src/lib/api';
 
 const v = (over: Partial<PhpVersion> = {}): PhpVersion => ({
 	minor: '8.3',
 	version: '8.3.28',
+	xdebug: false,
 	default: false,
 	sites: [],
 	on_sites: [],
@@ -50,5 +51,13 @@ describe('toolLabel', () => {
 		expect(toolLabel(f({ tools: ['Node'], dir: 'C:\\node', system: false }, 'v22.1.0'))).toBe('Node 22.1.0 in C:\\node · your PATH');
 		expect(toolLabel(f({ tools: ['Php', 'Composer'], system: false }, null))).toBe('PHP and Composer in C:\\php · your PATH');
 		expect(toolLabel(f({ tools: ['Composer'] }, null))).toBe('Composer in C:\\php · system PATH');
+	});
+});
+
+describe('Xdebug texts', () => {
+	it('say the state and that it covers the whole version', () => {
+		expect(xdebugStatus('8.4', true)).toBe('Xdebug: on for PHP 8.4');
+		expect(xdebugStatus('8.3', false)).toBe('Xdebug: off for PHP 8.3');
+		expect(xdebugScope('8.4')).toBe('Applies to every site on PHP 8.4.');
 	});
 });

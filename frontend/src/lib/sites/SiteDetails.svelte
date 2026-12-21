@@ -21,6 +21,7 @@
 	import {
 		installDeps,
 		phpVersions,
+		phpXdebug,
 		setSitePhp,
 		setSiteKind,
 		setSiteMariadb,
@@ -40,6 +41,8 @@
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
+	import XdebugSwitch from '$lib/php/XdebugSwitch.svelte';
+	import { XDEBUG_HOW, xdebugScope, xdebugStatus } from '$lib/php';
 	import { update } from '$lib/update';
 
 	interface Props {
@@ -73,6 +76,37 @@
 		phpChanging = false;
 		await load();
 	}
+	// Xdebug of the site's PHP version: null while it loads.
+	let xdebug = $state<boolean | null>(null);
+	let xdebugError = $state(false);
+	let xdebugFor = '';
+	async function loadXdebug(minor: string) {
+		xdebugFor = minor;
+		try {
+			const on = await phpXdebug(minor);
+			if (xdebugFor === minor) {
+				xdebug = on;
+				xdebugError = false;
+			}
+		} catch {
+			if (xdebugFor === minor) xdebugError = true;
+		}
+	}
+	$effect(() => {
+		const minor = d?.php;
+		const php = !!d && d.kind !== 'node' && phpList.includes(d.php);
+		untrack(() => {
+			if (!php || !minor) {
+				xdebugFor = '';
+				xdebug = null;
+				return;
+			}
+			if (minor !== xdebugFor) {
+				xdebug = null;
+				void loadXdebug(minor);
+			}
+		});
+	});
 	let installing = $state<InstallWhich | null>(null);
 	// Type and the MariaDB switch: one change at a time; errors show under the card.
 	let changing = $state<'kind' | 'mariadb' | null>(null);
@@ -382,6 +416,19 @@
 						{#if phpChanging}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
 						<a class="small" href="/php">Manage versions</a>
 					</dd>
+					{#if d.kind !== 'node' && phpList.includes(d.php)}
+						<dt>Debugging</dt>
+						<dd>
+							{#if xdebugError}
+								<span class="muted">Xdebug's state could not be read.</span>
+							{:else if xdebug === null}
+								<Skeleton height="20px" width="220px" />
+							{:else}
+								<XdebugSwitch minor={d.php} on={xdebug} label={xdebugStatus(d.php, xdebug)} onchange={() => void loadXdebug(d!.php)} />
+								<p class="muted small note">{xdebugScope(d.php)} {XDEBUG_HOW}</p>
+							{/if}
+						</dd>
+					{/if}
 					<dt>Services</dt>
 					<dd class="chips">
 						{#if rows?.mariadbSwitch}

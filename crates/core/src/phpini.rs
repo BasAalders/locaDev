@@ -167,6 +167,8 @@ pub fn extensions(ini: &str, dlls: &[String]) -> Vec<Extension> {
             lower.strip_prefix("php_")?.strip_suffix(".dll")?;
             Some(extension_name(&lower))
         })
+        // The PHP page has its own Xdebug switch.
+        .filter(|name| name != "xdebug")
         .map(|name| {
             let on = ls.iter().any(|(l, _)| names_extension(key_value(l), &name));
             Extension { name, on }
@@ -222,11 +224,43 @@ pub fn set_extension(ini: &str, name: &str, on: bool) -> String {
     }
 }
 
+/// The settings the Xdebug switch writes (M7 design §1).
+const XDEBUG_SETTINGS: [(&str, &str); 4] = [
+    ("xdebug.mode", "debug,develop"),
+    ("xdebug.start_with_request", "trigger"),
+    ("xdebug.client_host", "127.0.0.1"),
+    ("xdebug.client_port", "9003"),
+];
+
+/// Xdebug is loaded by an active `zend_extension` line.
+pub fn xdebug_on(ini: &str) -> bool {
+    lines(ini)
+        .iter()
+        .any(|(l, _)| names_extension(key_value(l), "xdebug"))
+}
+
+/// The Xdebug switch: on loads it with locaDev's settings (step debugging
+/// on a trigger, to PhpStorm on 127.0.0.1:9003); off comments the
+/// `zend_extension` line out and leaves the settings, which do nothing then.
+pub fn set_xdebug(ini: &str, on: bool) -> String {
+    let mut out = set_extension(ini, "xdebug", on);
+    if on {
+        for (k, v) in XDEBUG_SETTINGS {
+            out = set_value(&out, k, v);
+        }
+    }
+    out
+}
+
 pub fn startup_errors(stdout: &str, stderr: &str) -> Option<String> {
     stderr
         .lines()
         .chain(stdout.lines())
-        .find(|l| l.contains("Unable to load") || l.contains("PHP Startup:"))
+        .find(|l| {
+            l.contains("Unable to load")
+                || l.contains("PHP Startup:")
+                || l.contains("Failed loading")
+        })
         .map(|l| l.trim().to_string())
 }
 
@@ -382,6 +416,74 @@ mod tests {
     fn turn_off_comments_every_active_line() {
         let out = set_extension("extension=gd\nx=1\r\nextension=php_gd.dll\n", "gd", false);
         assert_eq!(out, ";extension=gd\nx=1\r\n;extension=php_gd.dll\n");
+    }
+
+    const XDEBUG_LINES: [&str; 5] = [
+        "zend_extension=xdebug",
+        "xdebug.mode = debug,develop",
+        "xdebug.start_with_request = trigger",
+        "xdebug.client_host = 127.0.0.1",
+        "xdebug.client_port = 9003",
+    ];
+
+    #[test]
+    fn xdebug_on_writes_the_five_lines() {
+        let out = set_xdebug("memory_limit = 512M\nextension=gd\n", true);
+        for l in XDEBUG_LINES {
+            assert!(out.lines().any(|x| x == l), "missing {l}:\n{out}");
+        }
+        assert!(
+            out.starts_with("memory_limit = 512M\nextension=gd\n"),
+            "{out}"
+        );
+        assert!(xdebug_on(&out));
+    }
+
+    #[test]
+    fn xdebug_on_twice_changes_nothing() {
+        let once = set_xdebug("a = 1\n", true);
+        assert_eq!(set_xdebug(&once, true), once);
+        let off = set_xdebug(&once, false);
+        assert_eq!(set_xdebug(&off, false), off);
+        assert_eq!(set_xdebug(&off, true), once);
+    }
+
+    #[test]
+    fn xdebug_off_comments_the_extension_out() {
+        let on = set_xdebug("a = 1\r\nextension=gd\r\n", true);
+        let off = set_xdebug(&on, false);
+        assert!(off.contains(";zend_extension=xdebug\r\n"), "{off}");
+        assert!(!xdebug_on(&off));
+        assert!(off.starts_with("a = 1\r\nextension=gd\r\n"), "{off}");
+        assert!(
+            !off.replace("\r\n", "").contains('\n'),
+            "line endings kept: {off:?}"
+        );
+    }
+
+    #[test]
+    fn xdebug_on_replaces_an_owners_mode() {
+        let out = set_xdebug("xdebug.mode=coverage\nxdebug.client_port = 9000\n", true);
+        assert!(!out.contains("coverage"), "{out}");
+        assert!(!out.contains("9000"), "{out}");
+        assert!(out.contains("xdebug.client_port = 9003"), "{out}");
+    }
+
+    #[test]
+    fn xdebug_is_not_in_the_extension_list() {
+        let dlls: Vec<String> = ["php_gd.dll", "php_xdebug.dll"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let list = extensions("zend_extension=xdebug\n", &dlls);
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].name, "gd");
+    }
+
+    #[test]
+    fn a_zend_extension_that_fails_to_load_is_a_startup_error() {
+        let e = "Failed loading Zend extension 'xdebug' (tried: C:/php/ext/xdebug (x))\n";
+        assert!(startup_errors(e, "").unwrap().contains("Failed loading"));
     }
 
     #[test]

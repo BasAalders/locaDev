@@ -198,6 +198,30 @@ pub fn write_nginx_conf(dirs: &DataDirs) -> Result<()> {
     Ok(())
 }
 
+/// Where the Xdebug switch puts Xdebug for PHP `minor`.
+pub fn xdebug_file(dirs: &DataDirs, minor: &str) -> PathBuf {
+    dirs.php(minor).join("ext").join("php_xdebug.dll")
+}
+
+/// Checks the download, then puts it in PHP `minor`'s `ext` folder in one
+/// rename. A bad download leaves the old DLL.
+pub fn install_xdebug(dirs: &DataDirs, minor: &str, spec: &ToolSpec, bytes: &[u8]) -> Result<()> {
+    if let Some(expected) = &spec.sha256 {
+        verify_sha256(bytes, expected).with_context(|| format!("Xdebug {}", spec.version))?;
+    }
+    let file = xdebug_file(dirs, minor);
+    let ext = file.parent().context("Xdebug's folder has no parent")?;
+    if !ext.is_dir() {
+        anyhow::bail!("PHP {minor} is not installed");
+    }
+    let fresh = with_suffix(&file, ".new");
+    std::fs::write(&fresh, bytes).with_context(|| format!("cannot write {}", fresh.display()))?;
+    std::fs::rename(&fresh, &file).map_err(|e| {
+        let _ = std::fs::remove_file(&fresh);
+        anyhow::anyhow!("cannot put Xdebug in place: {e}")
+    })
+}
+
 /// `tools/php/8.4` → `tools/php/8.4.new` (not `8.new`).
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
@@ -601,5 +625,40 @@ mod tests {
             std::fs::read_to_string(&ini).unwrap(),
             "; the owner's own\n"
         );
+    }
+
+    fn xdebug_spec(sha: Option<String>) -> ToolSpec {
+        ToolSpec {
+            sha256: sha,
+            ..crate::tools::xdebug_dll("8.4").unwrap()
+        }
+    }
+
+    #[test]
+    fn xdebug_goes_into_the_versions_ext_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().into());
+        std::fs::create_dir_all(d.php("8.4").join("ext")).unwrap();
+        install_xdebug(&d, "8.4", &xdebug_spec(Some(sha(b"dll"))), b"dll").unwrap();
+        assert_eq!(std::fs::read(xdebug_file(&d, "8.4")).unwrap(), b"dll");
+        assert!(xdebug_file(&d, "8.4").ends_with("php/8.4/ext/php_xdebug.dll"));
+    }
+
+    #[test]
+    fn a_bad_xdebug_download_leaves_the_old_dll() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().into());
+        std::fs::create_dir_all(d.php("8.4").join("ext")).unwrap();
+        std::fs::write(xdebug_file(&d, "8.4"), b"old").unwrap();
+        assert!(install_xdebug(&d, "8.4", &xdebug_spec(Some(sha(b"good"))), b"evil").is_err());
+        assert_eq!(std::fs::read(xdebug_file(&d, "8.4")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn xdebug_needs_the_php_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().into());
+        assert!(install_xdebug(&d, "8.4", &xdebug_spec(None), b"dll").is_err());
+        assert!(!d.php("8.4").exists());
     }
 }

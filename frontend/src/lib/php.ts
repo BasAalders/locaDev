@@ -49,3 +49,16 @@ export function toolLabel(f: FoundView): string {
 	const where = f.found.system ? 'system PATH' : 'your PATH';
 	return `${andList(names)} in ${f.found.dir} · ${where}`;
 }
+
+/** The site details page's Xdebug line. */
+export function xdebugStatus(minor: string, on: boolean): string {
+	return `Xdebug: ${on ? 'on' : 'off'} for PHP ${minor}`;
+}
+
+/** Xdebug is a switch per PHP version, not per site. */
+export function xdebugScope(minor: string): string {
+	return `Applies to every site on PHP ${minor}.`;
+}
+
+/** How to start a debug session, under every Xdebug switch. */
+export const XDEBUG_HOW = 'Start debugging with the Xdebug helper extension or ?XDEBUG_TRIGGER=1. PhpStorm listens on port 9003.';

@@ -23,6 +23,7 @@
 	} from '$lib/api';
 	import IniCard from '$lib/php/IniCard.svelte';
 	import PathCard from '$lib/php/PathCard.svelte';
+	import XdebugCard from '$lib/php/XdebugCard.svelte';
 	import VersionRow from '$lib/php/VersionRow.svelte';
 	import { errorMessage } from '$lib/sites/sites';
 
@@ -133,6 +134,7 @@
 
 	{#if data && data.installed.length}
 		<IniCard versions={data.installed} />
+		<XdebugCard versions={data.installed} busy={job !== null} onchange={() => void load()} />
 	{/if}
 
 	<PathCard />

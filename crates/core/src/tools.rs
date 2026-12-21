@@ -137,6 +137,30 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
     ]
 }
 
+/// Xdebug's official Windows DLL for PHP `minor`: non-thread-safe, x64,
+/// built with the same compiler as windows.php.net's PHP (VS16 for 8.0-8.3,
+/// VS17 from 8.4). Xdebug 3.5 supports PHP 8.2 and later; 8.0 and 8.1 stay
+/// on 3.4. Versions from `git ls-remote --tags github.com/xdebug/xdebug`
+/// (2026-12-21). Not hashed: xdebug.org could not be reached from where this
+/// was built (M7 rulings).
+pub fn xdebug_dll(minor: &str) -> Result<ToolSpec> {
+    let (version, vs) = match minor {
+        "8.0" | "8.1" => ("3.4.7", "vs16"),
+        "8.2" | "8.3" => ("3.5.3", "vs16"),
+        "8.4" | "8.5" => ("3.5.3", "vs17"),
+        _ => bail!("locaDev has no Xdebug for PHP {minor}"),
+    };
+    Ok(ToolSpec {
+        id: "xdebug",
+        version: version.into(),
+        url: format!("https://xdebug.org/files/php_xdebug-{version}-{minor}-nts-{vs}-x86_64.dll"),
+        sha256: None,
+        kind: ToolKind::Exe {
+            file_name: "php_xdebug.dll",
+        },
+    })
+}
+
 /// The newest non-thread-safe x64 build of PHP `minor` (e.g. `"8.4"`) in
 /// windows.php.net's `releases.json`.
 pub fn php_from_releases_json(json: &str, minor: &str) -> Result<ToolSpec> {
@@ -422,6 +446,55 @@ mod tests {
             Some("178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77")
         );
         assert!(m.url.ends_with("mariadb-12.3.4-winx64.zip"));
+    }
+
+    #[test]
+    fn xdebug_dll_matches_each_php_build() {
+        for (minor, want) in [
+            (
+                "8.0",
+                "https://xdebug.org/files/php_xdebug-3.4.7-8.0-nts-vs16-x86_64.dll",
+            ),
+            (
+                "8.1",
+                "https://xdebug.org/files/php_xdebug-3.4.7-8.1-nts-vs16-x86_64.dll",
+            ),
+            (
+                "8.2",
+                "https://xdebug.org/files/php_xdebug-3.5.3-8.2-nts-vs16-x86_64.dll",
+            ),
+            (
+                "8.3",
+                "https://xdebug.org/files/php_xdebug-3.5.3-8.3-nts-vs16-x86_64.dll",
+            ),
+            (
+                "8.4",
+                "https://xdebug.org/files/php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll",
+            ),
+            (
+                "8.5",
+                "https://xdebug.org/files/php_xdebug-3.5.3-8.5-nts-vs17-x86_64.dll",
+            ),
+        ] {
+            let s = xdebug_dll(minor).unwrap();
+            assert_eq!(s.url, want, "{minor}");
+            assert_eq!(s.id, "xdebug");
+            assert_eq!(
+                s.kind,
+                ToolKind::Exe {
+                    file_name: "php_xdebug.dll"
+                }
+            );
+        }
+        assert_eq!(xdebug_dll("8.4").unwrap().version, "3.5.3");
+    }
+
+    #[test]
+    fn xdebug_for_an_unknown_php_is_refused() {
+        for minor in ["7.4", "8.6", "9.0", "", "../8.4"] {
+            let e = xdebug_dll(minor).unwrap_err().to_string();
+            assert!(e.contains("Xdebug"), "{minor}: {e}");
+        }
     }
 
     #[test]
