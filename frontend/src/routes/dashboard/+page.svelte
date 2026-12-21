@@ -4,7 +4,13 @@
 	import { onMount } from 'svelte';
 	import Cpu from '@lucide/svelte/icons/cpu';
 	import MemoryStick from '@lucide/svelte/icons/memory-stick';
+	import Globe from '@lucide/svelte/icons/globe';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Server from '@lucide/svelte/icons/server';
+	import PageLayout from 'family-ui/appearance/PageLayout.svelte';
+	import LayoutMenu from 'family-ui/appearance/LayoutMenu.svelte';
+	import { countUp, reveal } from 'family-ui/appearance/actions';
+	import '$lib/appearance/settings';
 	import Alert from 'family-ui/ui/Alert.svelte';
 	import Badge from 'family-ui/ui/Badge.svelte';
 	import Button from 'family-ui/ui/Button.svelte';
@@ -13,7 +19,7 @@
 	import StatTile from 'family-ui/ui/StatTile.svelte';
 	import { toast } from 'family-ui/stores/toast';
 	import { dashboard, setSiteOn, type DashboardView, type UsageRow } from '$lib/api';
-	import { formatCpu, formatMem, usedByText } from '$lib/dashboard';
+	import { countOf, formatCpu, formatMem, usedByText, whole } from '$lib/dashboard';
 	import { errorMessage } from '$lib/sites/sites';
 
 	const POLL_MS = 5000;
@@ -73,6 +79,7 @@
 			<h1>Dashboard</h1>
 			<p>What locaDev and the sites that are on use on this PC. The numbers update every 5 seconds.</p>
 		</div>
+		<LayoutMenu slot="dashboard" />
 	</div>
 
 	{#if loadError}
@@ -92,54 +99,93 @@
 			</div>
 		{/if}
 	{:else}
-		<div class="tiles">
-			<StatTile
-				label="CPU"
-				icon={Cpu}
-				tone={1}
-				meter={{ value: Math.min(1, view.total.cpu / 100), label: `${formatCpu(view.total.cpu)} of the PC's CPU` }}
-			>
-				{#snippet value()}{formatCpu(view!.total.cpu)}{/snippet}
-				{#snippet sub()}of the whole PC{/snippet}
-			</StatTile>
-			<StatTile label="RAM" icon={MemoryStick} tone={2}>
-				{#snippet value()}{formatMem(view!.total.mem)}{/snippet}
-				{#snippet sub()}in use by locaDev and everything it started{/snippet}
-			</StatTile>
-		</div>
-
-		{#if view.ts.length < 2}
-			<p class="collecting">Collecting numbers… the graph fills in over the next minutes.</p>
-		{:else}
-			<div class="charts">
-				<div class="card">
-					<div class="card-body">
-						<h3 class="chart-title">CPU, last 15 minutes</h3>
-						<LineChart
-							ts={view.ts}
-							series={[{ label: 'CPU', values: view.cpu }]}
-							unit="%"
-							yMax={100}
-							bucketSecs={5}
-							label="CPU over the last 15 minutes"
-						/>
-					</div>
-				</div>
-				<div class="card">
-					<div class="card-body">
-						<h3 class="chart-title">RAM, last 15 minutes</h3>
-						<LineChart
-							ts={view.ts}
-							series={[{ label: 'RAM (MB)', values: view.mem_mb }]}
-							unit=""
-							bucketSecs={5}
-							label="RAM (MB) over the last 15 minutes"
-						/>
-					</div>
-				</div>
-			</div>
+		{@const v = view}
+		<PageLayout
+			slot="dashboard"
+			blocks={{
+				cpu: cpuTile,
+				mem: memTile,
+				sites: sitesTile,
+				services: servicesTile,
+				cpuchart: v.ts.length < 2 ? undefined : cpuChart,
+				memchart: v.ts.length < 2 ? undefined : memChart,
+				usage
+			}}
+		/>
+		{#if v.ts.length < 2}
+			<p class="collecting">Collecting numbers… the graphs fill in over the next minutes.</p>
 		{/if}
+	{/if}
+</div>
 
+{#snippet cpuTile()}
+	{#if view}
+		<StatTile
+			label="CPU"
+			icon={Cpu}
+			tone={1}
+			meter={{ value: Math.min(1, view.total.cpu / 100), label: `${formatCpu(view.total.cpu)} of the PC's CPU` }}
+		>
+			{#snippet value()}<span use:countUp={{ value: view!.total.cpu, format: formatCpu }}>{formatCpu(view!.total.cpu)}</span>{/snippet}
+			{#snippet sub()}of the whole PC{/snippet}
+		</StatTile>
+	{/if}
+{/snippet}
+
+{#snippet memTile()}
+	{#if view}
+		<StatTile label="RAM" icon={MemoryStick} tone={2}>
+			{#snippet value()}<span use:countUp={{ value: view!.total.mem, format: formatMem }}>{formatMem(view!.total.mem)}</span>{/snippet}
+			{#snippet sub()}in use by locaDev and everything it started{/snippet}
+		</StatTile>
+	{/if}
+{/snippet}
+
+{#snippet sitesTile()}
+	{#if view}
+		{@const n = countOf(view, 'site')}
+		<StatTile label="Sites on" icon={Globe} tone={3}>
+			{#snippet value()}<span use:countUp={{ value: n, format: whole }}>{n}</span>{/snippet}
+			{#snippet sub()}<a href="/">See all sites</a>{/snippet}
+		</StatTile>
+	{/if}
+{/snippet}
+
+{#snippet servicesTile()}
+	{#if view}
+		{@const n = countOf(view, 'service')}
+		<StatTile label="Services" icon={Server} tone={4}>
+			{#snippet value()}<span use:countUp={{ value: n, format: whole }}>{n}</span>{/snippet}
+			{#snippet sub()}running for the sites that are on{/snippet}
+		</StatTile>
+	{/if}
+{/snippet}
+
+{#snippet cpuChart()}
+	{#if view}
+		<div class="card">
+			<div class="card-body">
+				<h3 class="chart-title">CPU, last 15 minutes</h3>
+				<LineChart ts={view.ts} series={[{ label: 'CPU', values: view.cpu }]} unit="%" yMax={100} bucketSecs={5} label="CPU over the last 15 minutes" />
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet memChart()}
+	{#if view}
+		<div class="card">
+			<div class="card-body">
+				<h3 class="chart-title">RAM, last 15 minutes</h3>
+				<LineChart ts={view.ts} series={[{ label: 'RAM (MB)', values: view.mem_mb }]} unit="" bucketSecs={5} label="RAM (MB) over the last 15 minutes" />
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet usage(variant: string | null)}
+	{#if view}
+		{@const compact = variant === 'compact'}
 		<div class="card">
 			<div class="card-head">
 				<h3>What uses it</h3>
@@ -156,7 +202,7 @@
 					</thead>
 					<tbody>
 						{#each view.rows as row (row.key)}
-							<tr aria-busy={row.kind === 'site' && !!busy[siteName(row)]}>
+							<tr aria-busy={row.kind === 'site' && !!busy[siteName(row)]} use:reveal>
 								<td class="col-on">
 									{#if row.kind === 'site'}
 										<input
@@ -176,16 +222,18 @@
 										<span class="label">{row.label}</span>
 										<Badge tone={row.kind === 'site' ? 'accent' : 'neutral'}>{KIND[row.kind]}</Badge>
 									</div>
-									{#if row.kind === 'service'}
+									{#if row.kind === 'service' && !compact}
 										<div class="used-by">{usedByText(row.used_by)}</div>
 									{/if}
 								</td>
 								<td class="r num">{formatCpu(row.cpu)}</td>
 								<td class="r num">
 									{formatMem(row.mem)}
-									<div class="share" aria-hidden="true">
-										<span style:width="{memShare(row, view.total.mem) * 100}%"></span>
-									</div>
+									{#if !compact}
+										<div class="share" aria-hidden="true">
+											<span style:width="{memShare(row, view.total.mem) * 100}%"></span>
+										</div>
+									{/if}
 								</td>
 							</tr>
 						{/each}
@@ -194,22 +242,20 @@
 			</div>
 		</div>
 	{/if}
-</div>
+{/snippet}
 
 <style>
 	.dashboard {
 		display: grid;
 		gap: var(--space-5);
 	}
-	.tiles,
-	.charts {
+	.dashboard :global(:is(.tiles, .charts)) {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: var(--space-4);
 	}
 	@media (max-width: 720px) {
-		.tiles,
-		.charts {
+		.dashboard :global(:is(.tiles, .charts)) {
 			grid-template-columns: 1fr;
 		}
 	}
@@ -233,6 +279,10 @@
 	}
 	.label {
 		font-weight: var(--weight-medium);
+		white-space: nowrap;
+	}
+	.name {
+		flex-wrap: wrap;
 	}
 	.used-by {
 		color: var(--text-faint);

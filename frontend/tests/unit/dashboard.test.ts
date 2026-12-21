@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCpu, formatMem, usedByText } from '../../src/lib/dashboard';
+import { countOf, formatCpu, formatMem, usedByText, whole } from '../../src/lib/dashboard';
 
 const MB = 1024 * 1024;
 
@@ -23,5 +23,17 @@ describe('dashboard', () => {
 		expect(usedByText(['shop', 'blog'])).toBe('Used by shop.bas, blog.bas');
 		expect(usedByText(['shop'])).toBe('Used by shop.bas');
 		expect(usedByText([])).toBe('Not used by a site');
+	});
+});
+
+describe('tiles', () => {
+	const row = (kind: 'site' | 'service' | 'app') => ({ key: kind, label: kind, kind, cpu: 0, mem: 0, used_by: [] });
+	it('counts the rows of a kind', () => {
+		expect(countOf({ rows: [row('site'), row('site'), row('service'), row('app')] }, 'site')).toBe(2);
+		expect(countOf({ rows: [] }, 'service')).toBe(0);
+	});
+	it('shows a counted number whole', () => {
+		expect(whole(2.6)).toBe('3');
+		expect(whole(0)).toBe('0');
 	});
 });

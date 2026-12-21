@@ -39,8 +39,14 @@
 	import AddRowModal from '$lib/databases/AddRowModal.svelte';
 	import RowsGrid from '$lib/databases/RowsGrid.svelte';
 	import { errorMessage } from '$lib/sites/sites';
+	import LayoutMenu from 'family-ui/appearance/LayoutMenu.svelte';
+	import { reveal } from 'family-ui/appearance/actions';
+	import { optionOf } from 'family-ui/appearance/layout';
+	import { appearance, layoutFor } from '$lib/appearance/settings';
 
 	const db = $derived(page.url.searchParams.get('db'));
+	/** The databases as a list or as cards (Appearance → Page layouts). */
+	const view = $derived(optionOf(layoutFor($appearance, 'databases'), 'databases', 'view'));
 	const table = $derived(page.url.searchParams.get('table'));
 
 	let status = $state<DbStatus | null>(null);
@@ -209,6 +215,7 @@
 			<h1>Databases</h1>
 			<p>Browse and edit the databases on locaDev's own MariaDB.</p>
 		</div>
+		{#if !db}<LayoutMenu slot="databases" />{/if}
 		{#if status?.state === 'on' && db && table && rows && rows.read_only === null}
 			<Button
 				variant="primary"
@@ -278,7 +285,7 @@
 		{/if}
 
 		{#if !db}
-			<div class="card">
+			<div class="card" class:bare={view === 'cards' && !!dbs?.length}>
 				{#if !dbs}
 					{#if !loadError}<div class="card-body stack-14" aria-label="Loading databases"><Skeleton height="36px" /><Skeleton height="36px" /></div>{/if}
 				{:else if dbs.length === 0}
@@ -286,9 +293,9 @@
 						They are made when a site that uses MariaDB turns on.
 					</EmptyState>
 				{:else}
-					<ul class="list">
+					<ul class="list" class:db-cards={view === 'cards'}>
 						{#each dbs as d (d)}
-							<li>
+							<li use:reveal>
 								<a href="/databases?db={encodeURIComponent(d)}"><Database size={16} aria-hidden="true" />{d}</a>
 							</li>
 						{/each}
@@ -455,6 +462,39 @@
 	.list a:hover,
 	.list a:focus-visible {
 		background: var(--bg-subtle);
+	}
+	/* Cards: one tile per database, no outer card around them. */
+	.bare {
+		background: none;
+		border: 0;
+		box-shadow: none;
+		backdrop-filter: none;
+	}
+	.db-cards {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+		gap: var(--space-4);
+		padding: 0;
+	}
+	.db-cards a {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 14px;
+		padding: var(--space-5);
+		background: var(--bg-elevated);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-lg);
+		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+	.db-cards a:hover,
+	.db-cards a:focus-visible {
+		background: var(--bg-elevated);
+		border-color: var(--border-strong);
+	}
+	.db-cards a :global(svg) {
+		width: 22px;
+		height: 22px;
+		color: var(--accent);
 	}
 	.tname {
 		color: var(--text);

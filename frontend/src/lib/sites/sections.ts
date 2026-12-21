@@ -1,0 +1,15 @@
+// The site details page's sections, for its menu (side or top, Appearance →
+// Page layouts). A card that wants a menu entry adds itself here.
+
+export interface Section {
+	/** The element id of the section on the page. */
+	id: string;
+	label: string;
+}
+
+export function siteSections(has: { envSwitch: boolean }): Section[] {
+	const out: Section[] = [{ id: 'sec-overview', label: 'Overview' }];
+	if (has.envSwitch) out.push({ id: 'sec-env', label: '.env switch' });
+	out.push({ id: 'sec-share', label: 'Share' }, { id: 'sec-output', label: 'Output' });
+	return out;
+}

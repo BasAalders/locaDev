@@ -130,6 +130,7 @@
 	/* The foot holds one link: let it fill the width like the items above. */
 	.nav-foot {
 		display: grid;
+		justify-content: stretch;
 		gap: 2px;
 	}
 	.sb-collapse {
