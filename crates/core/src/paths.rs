@@ -49,6 +49,10 @@ impl DataDirs {
     pub fn backups(&self) -> PathBuf {
         self.root.join("backups")
     }
+    /// `proxies\<site>`: a Proxy site's own empty folder (it has no project).
+    pub fn proxies(&self) -> PathBuf {
+        self.root.join("proxies")
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
     pub fn nginx_prefix(&self) -> PathBuf {
         self.root.join("nginx")

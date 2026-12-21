@@ -5,10 +5,12 @@ export const KIND_LABEL: Record<SiteKind, string> = {
 	laravel: 'Laravel',
 	php: 'PHP',
 	wordpress: 'WordPress',
-	node: 'Node'
+	node: 'Node',
+	proxy: 'Proxy'
 };
 
-/** The Type select's choices, in the spec's order. */
+/** The Type select's choices, in the spec's order. A Proxy is only made by
+ * New site, and keeps its type. */
 export function kindOptions(): { value: SiteKind; label: string }[] {
 	return (['laravel', 'php', 'wordpress', 'node'] as const).map((value) => ({ value, label: KIND_LABEL[value] }));
 }
@@ -18,6 +20,10 @@ export function detailRows(
 	d: Pick<SiteDetails, 'kind' | 'env_found' | 'port' | 'framework'> & { env_switch?: Pick<SiteDetails['env_switch'], 'on'> }
 ): {
 	mariadbSwitch: boolean;
+	/** The project rows (Type, PHP, Services, Processes): not for a Proxy. */
+	project: boolean;
+	/** A Proxy site's port editor. */
+	proxyPort: boolean;
 	envSwitch: boolean;
 	portText: string | null;
 	frameworkNote: string | null;
@@ -26,6 +32,8 @@ export function detailRows(
 	return {
 		// A .env decides the services when there is one.
 		mariadbSwitch: d.kind === 'php' && !d.env_found,
+		project: d.kind !== 'proxy',
+		proxyPort: d.kind === 'proxy',
 		// Laravel's keys; a switch left on elsewhere stays reachable so it can be turned off.
 		envSwitch: d.kind === 'laravel' || !!d.env_switch?.on,
 		portText: !node ? null : d.port === null ? 'Port: given when it is first turned on' : `Port ${d.port}`,

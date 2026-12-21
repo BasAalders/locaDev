@@ -29,6 +29,7 @@
 		openTerminal,
 		openSite,
 		setSiteOn,
+		setProxyPort,
 		siteDetails,
 		siteOutput,
 		type InstallWhich,
@@ -47,6 +48,7 @@
 	import { appearance, layoutFor } from '$lib/appearance/settings';
 	import KindBadge from './KindBadge.svelte';
 	import { siteSections } from './sections';
+	import { portError } from './proxy';
 
 	interface Props {
 		name: string;
@@ -144,6 +146,32 @@
 		const { name: n, mariadb: was } = d;
 		const on = el.checked;
 		void change('mariadb', () => setSiteMariadb(n, on), () => (el.checked = was));
+	}
+
+	// A Proxy site's port editor.
+	let portInput = $state('');
+	let portSaving = $state(false);
+	let portSaveError = $state<string | null>(null);
+	const portProblem = $derived(portError(portInput));
+	// The box follows the saved port when another site is chosen or it changed;
+	// a details reload with the same port leaves what is being typed alone.
+	const savedPort = $derived(d?.kind === 'proxy' ? d.port : null);
+	$effect(() => {
+		const saved = savedPort;
+		untrack(() => (portInput = saved === null ? '' : String(saved)));
+	});
+	async function savePort(e: SubmitEvent) {
+		e.preventDefault();
+		if (!d || portProblem) return;
+		portSaving = true;
+		portSaveError = null;
+		try {
+			await setProxyPort(d.name, Number(portInput.trim()));
+		} catch (err) {
+			portSaveError = errorMessage(err);
+		}
+		portSaving = false;
+		await load();
 	}
 
 	let tab = $state('All');
@@ -318,8 +346,12 @@
 			{#if d}
 				<p class="meta">
 					<span class="mono">{d.url}</span>
-					<span class="mono" title={d.path}>{d.path}</span>
-					<span>PHP {d.php}</span>
+					{#if d.kind === 'proxy'}
+						<span class="mono">→ 127.0.0.1:{d.port ?? '?'}</span>
+					{:else}
+						<span class="mono" title={d.path}>{d.path}</span>
+						<span>PHP {d.php}</span>
+					{/if}
 				</p>
 			{/if}
 		</div>
@@ -337,7 +369,9 @@
 					{switching ? 'Working…' : d.on ? 'On' : 'Off'}
 				</label>
 				<Button variant="secondary" icon={ExternalLink} onclick={() => act(() => openSite(name), "The site didn't open")}>Open</Button>
-				{#if compact}
+				{#if d.kind === 'proxy'}
+					<!-- A Proxy has no project folder: no Folder, Terminal or PhpStorm. -->
+				{:else if compact}
 					<Button variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {name}" title="Open folder" onclick={() => act(() => openFolder(name), "The folder didn't open")} />
 					<Button variant="ghost" icon={SquareTerminal} iconOnly aria-label="Open terminal here for {name}" title="Open terminal here" onclick={() => act(() => openTerminal(name), "The terminal didn't open")} />
 					<Button variant="ghost" icon={Code} iconOnly aria-label="Open {name} in PhpStorm" title="Open in PhpStorm" onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")} />
@@ -399,6 +433,32 @@
 
 		<div class="card" id="sec-overview">
 			<div class="card-body">
+				{#if rows?.proxyPort}
+				<dl class="fi-kv">
+					<dt>Type</dt>
+					<dd>Proxy: locaDev starts nothing for this site.</dd>
+					<dt><label for="proxy-port">Port</label></dt>
+					<dd>
+						<form class="php-pick" onsubmit={savePort}>
+							<input
+								id="proxy-port"
+								class={['input', 'mono', 'port-box']}
+								inputmode="numeric"
+								autocomplete="off"
+								bind:value={portInput}
+								aria-invalid={portProblem ? 'true' : undefined}
+								disabled={portSaving}
+							/>
+							<Button size="sm" type="submit" loading={portSaving} disabled={!!portProblem || portInput.trim() === String(d.port)}>Save</Button>
+							{#if portSaving}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
+						</form>
+						<p class="muted small note">
+							{portProblem ?? `https://${d.name}.bas passes every request to http://127.0.0.1:${d.port}, WebSockets too.`}
+						</p>
+						{#if portSaveError}<p class="small note error" role="alert">{portSaveError}</p>{/if}
+					</dd>
+				</dl>
+				{:else}
 				<dl class="fi-kv">
 					<dt><label for="site-kind">Type</label></dt>
 					<dd class="php-pick">
@@ -485,6 +545,7 @@
 						</dd>
 					{/if}
 				</dl>
+				{/if}
 				{#each d.procs.filter((p) => p.state === 'crashed' && p.last_lines.length) as p (p.name)}
 					<div class="crash">
 						<p><b>{p.name}</b> stopped. Its last lines:</p>
@@ -740,6 +801,16 @@
 	}
 	.note {
 		margin: 4px 0 0;
+	}
+	.port-box {
+		width: 110px;
+		height: 28px;
+		padding-top: 0;
+		padding-bottom: 0;
+		font-size: var(--text-sm);
+	}
+	.error {
+		color: var(--danger);
 	}
 	.php-pick select {
 		width: auto;

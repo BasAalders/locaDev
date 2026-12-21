@@ -40,6 +40,23 @@ describe('detailRows', () => {
 	});
 });
 
+describe('Proxy sites', () => {
+	it('show the port editor and none of the project rows', () => {
+		const r = detailRows({ kind: 'proxy', env_found: false, port: 8080, framework: null });
+		expect(r.proxyPort).toBe(true);
+		expect(r.project).toBe(false);
+		expect(r.portText).toBe(null);
+		expect(r.mariadbSwitch).toBe(false);
+		expect(detailRows({ kind: 'node', env_found: false, port: 3100, framework: null }).proxyPort).toBe(false);
+		expect(detailRows({ kind: 'php', env_found: false, port: null, framework: null }).project).toBe(true);
+		expect(KIND_LABEL.proxy).toBe('Proxy');
+	});
+
+	it('cannot be chosen in the Type select: a Proxy is only made by New site', () => {
+		expect(kindOptions().map((o) => o.value)).not.toContain('proxy');
+	});
+});
+
 describe('kindOptions', () => {
 	it('lists the types in the spec order', () => {
 		expect(kindOptions().map((o) => o.label)).toEqual(['Laravel', 'PHP', 'WordPress', 'Node']);
@@ -52,5 +69,6 @@ describe('canShare', () => {
 		expect(canShare({ share: null, kind: 'node' }, false)).toBe(false);
 		expect(canShare({ share: null, kind: 'wordpress' }, false)).toBe(false);
 		expect(canShare({ share: null, kind: 'php' }, false)).toBe(true);
+		expect(canShare({ share: null, kind: 'proxy' }, false)).toBe(false);
 	});
 });

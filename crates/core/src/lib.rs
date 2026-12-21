@@ -30,6 +30,7 @@ pub mod phpmgr;
 pub mod plan;
 pub mod ports;
 pub mod project;
+pub mod proxy;
 pub mod services;
 pub mod setup;
 pub mod share;

@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 /** A site's type (M6). */
-export type SiteKind = 'laravel' | 'php' | 'wordpress' | 'node';
+export type SiteKind = 'laravel' | 'php' | 'wordpress' | 'node' | 'proxy';
 
 export interface SiteView {
 	name: string;
@@ -528,3 +528,13 @@ export const pathSwitchOn = () => invoke<void>('path_switch_on');
 export const pathFixSystem = () => invoke<void>('path_fix_system');
 export const pathRestore = () => invoke<void>('path_restore');
 export const phpVersions = () => invoke<string[]>('php_versions');
+
+// Proxy sites (M7 feature 6).
+export interface ProxyTarget {
+	name: string;
+	url: string;
+}
+export const proxyCheck = (name: string) => invoke<ProxyTarget>('proxy_check', { name });
+/** Adds the site and turns it on; returns its name. */
+export const addProxySite = (name: string, port: number) => invoke<string>('add_proxy_site', { name, port });
+export const setProxyPort = (name: string, port: number) => invoke<void>('set_proxy_port', { name, port });

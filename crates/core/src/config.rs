@@ -11,6 +11,8 @@ pub enum SiteKind {
     Php,
     WordPress,
     Node,
+    /// `https://<name>.bas` → `http://127.0.0.1:<port>` (M7 design, feature 6).
+    Proxy,
 }
 
 impl SiteKind {
@@ -20,6 +22,7 @@ impl SiteKind {
             SiteKind::Php => "PHP",
             SiteKind::WordPress => "WordPress",
             SiteKind::Node => "Node",
+            SiteKind::Proxy => "Proxy",
         }
     }
 }
@@ -37,7 +40,8 @@ pub struct Site {
     /// "Start MariaDB with this site" (PHP sites without a `.env`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mariadb: bool,
-    /// A Node site's dev server port (3100-3199), kept between runs.
+    /// A Node site's dev server port (3100-3199), kept between runs; a
+    /// Proxy site's target port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 }
@@ -192,6 +196,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<SiteKind>("\"node\"").unwrap(),
             SiteKind::Node
+        );
+        assert_eq!(
+            serde_json::to_string(&SiteKind::Proxy).unwrap(),
+            "\"proxy\""
         );
     }
 

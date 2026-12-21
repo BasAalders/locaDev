@@ -12,6 +12,7 @@ mod open;
 pub mod path_helper;
 mod pathcmd;
 mod php;
+mod proxy;
 mod setup;
 mod share;
 mod shortcuts;
@@ -242,6 +243,9 @@ pub fn run() {
             pathcmd::path_switch_on,
             pathcmd::path_fix_system,
             pathcmd::path_restore,
+            proxy::proxy_check,
+            proxy::add_proxy_site,
+            proxy::set_proxy_port,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.

@@ -14,17 +14,19 @@ pub struct SiteCtx {
     /// Where the site's rendered off page is written (served while the site is off).
     pub off_page: PathBuf,
     pub serve: Serve,
-    /// Served while a Node site's dev server is not answering yet.
+    /// Served while a Node site's dev server is not answering yet; for a
+    /// Proxy site, the "Nothing answers on port N" page.
     pub starting_page: PathBuf,
 }
 
 /// What answers an on site: PHP, WordPress (PHP with its rules), or a
-/// Node dev server on `port`.
+/// Node dev server on `port`, or whatever already runs on `port` (Proxy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Serve {
     Php,
     WordPress,
     Node { port: u16 },
+    Proxy { port: u16 },
 }
 
 const MAIN: &str = include_str!("../templates/main.conf");
@@ -34,6 +36,8 @@ const OFF_PAGE: &str = include_str!("../templates/off.html");
 const SITE_WP: &str = include_str!("../templates/site-wp.conf");
 const SITE_NODE: &str = include_str!("../templates/site-node.conf");
 const STARTING_PAGE: &str = include_str!("../templates/starting.html");
+const SITE_PROXY: &str = include_str!("../templates/site-proxy.conf");
+const NOANSWER_PAGE: &str = include_str!("../templates/noanswer.html");
 
 /// A path for nginx: forward slashes, double-quoted.
 pub(crate) fn q(p: &Path) -> String {
@@ -90,6 +94,18 @@ pub fn render_site_on(s: &SiteCtx) -> String {
             ],
         );
     }
+    if let Serve::Proxy { port } = s.serve {
+        return fill(
+            SITE_PROXY,
+            &[
+                ("cert", &q(&s.cert)),
+                ("key", &q(&s.key)),
+                ("port", &port.to_string()),
+                ("noanswer_page", &q(&s.starting_page)),
+                ("name", &s.name),
+            ],
+        );
+    }
     let servers: String = s
         .php_ports
         .iter()
@@ -134,6 +150,14 @@ pub fn render_off_page(name: &str, token: &str) -> String {
 
 pub fn render_starting_page(name: &str) -> String {
     fill(STARTING_PAGE, &[("name", &html_escape(name))])
+}
+
+/// A Proxy site's page while nothing listens on its port.
+pub fn render_noanswer_page(name: &str, port: u16) -> String {
+    fill(
+        NOANSWER_PAGE,
+        &[("name", &html_escape(name)), ("port", &port.to_string())],
+    )
 }
 
 #[cfg(test)]
@@ -183,6 +207,39 @@ mod tests {
         assert!(!c.contains("fastcgi_pass"));
         assert!(!c.contains("upstream php_"));
         assert!(!c.contains("{{"));
+    }
+
+    #[test]
+    fn site_proxy_passes_to_the_port_with_websockets_and_no_starting_page() {
+        let c = render_site_on(&SiteCtx {
+            serve: Serve::Proxy { port: 8080 },
+            ..ctx()
+        });
+        for want in [
+            "listen 127.0.0.1:443 ssl;",
+            "server_name shop.bas;",
+            "proxy_pass http://127.0.0.1:8080;",
+            "proxy_set_header Upgrade $http_upgrade;",
+            "proxy_set_header Connection $connection_upgrade;",
+            "error_page 502 504 /__locadev/noanswer;",
+            r#"alias "C:/Users/b/AppData/Local/locaDev/nginx/sites/shop.starting.html";"#,
+        ] {
+            assert!(c.contains(want), "missing {want}:\n{c}");
+        }
+        assert!(c.contains("(Proxy to port 8080)"));
+        assert!(!c.contains("/__locadev/starting"));
+        assert!(!c.contains("=503"), "a dead upstream stays a 502");
+        assert!(!c.contains("{{"));
+    }
+
+    #[test]
+    fn noanswer_page_names_the_port_and_escapes() {
+        let p = render_noanswer_page("a<b", 8080);
+        assert!(p.contains("Nothing answers on port 8080"), "{p}");
+        assert!(p.contains("a&lt;b"));
+        assert!(!p.contains("a<b"));
+        assert!(!p.contains("http-equiv"), "no reload loop");
+        assert!(!p.contains("{{"));
     }
 
     #[test]

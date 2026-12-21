@@ -3,10 +3,11 @@
 	import Box from '@lucide/svelte/icons/box';
 	import FileCode from '@lucide/svelte/icons/file-code';
 	import Newspaper from '@lucide/svelte/icons/newspaper';
+	import Waypoints from '@lucide/svelte/icons/waypoints';
 	import Button from 'family-ui/ui/Button.svelte';
 	import Modal from 'family-ui/ui/Modal.svelte';
 
-	export type NewKind = 'laravel' | 'wordpress' | 'node';
+	export type NewKind = 'laravel' | 'wordpress' | 'node' | 'proxy';
 
 	interface Props {
 		open: boolean;
@@ -34,6 +35,10 @@
 		<button type="button" class="choice" onclick={() => pick('node')}>
 			<Box size={20} aria-hidden="true" />
 			<span><b>Node app</b><span class="muted">Next.js, Nuxt or Vite (React, Vue, Svelte).</span></span>
+		</button>
+		<button type="button" class="choice" onclick={() => pick('proxy')}>
+			<Waypoints size={20} aria-hidden="true" />
+			<span><b>Proxy</b><span class="muted">An https .bas address for an app that already runs on a port.</span></span>
 		</button>
 	</div>
 	{#snippet footer()}

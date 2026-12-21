@@ -86,6 +86,7 @@ pub fn inspect(site: &Site) -> SiteInfo {
             }
             (n, DevPlan::default())
         }
+        SiteKind::Proxy => (Needs::default(), DevPlan::default()),
         SiteKind::Node => {
             let fw = package
                 .as_deref()

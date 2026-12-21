@@ -11,7 +11,7 @@ export function shareLabel(v: ShareView): string {
 export function canShare(site: Pick<SiteView, 'share' | 'kind'>, updating: boolean): boolean {
 	if (updating) return false;
 	// Not in M6 (M6 design, Non-goals); the core refuses it too.
-	if (site.kind === 'node' || site.kind === 'wordpress') return false;
+	if (site.kind === 'node' || site.kind === 'wordpress' || site.kind === 'proxy') return false;
 	return !site.share || site.share.state === 'stopped';
 }
 

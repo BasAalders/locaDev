@@ -23,8 +23,9 @@ pub fn desired(
     let mut d = Desired::default();
     for site in cfg.sites.iter().filter(|s| on.contains(&s.name)) {
         d.on.insert(site.name.clone());
-        // A Node site is served by its own dev server, not PHP.
-        if site.kind() != SiteKind::Node {
+        // A Node site is served by its own dev server, a Proxy by whatever
+        // runs on its port: not PHP.
+        if !matches!(site.kind(), SiteKind::Node | SiteKind::Proxy) {
             d.pools.insert(site.php.clone());
         }
         if let Some(n) = needs.get(&site.name) {
@@ -129,6 +130,15 @@ mod tests {
         assert_eq!(d.on, set(&["shop"]));
         let d = desired(&c, &set(&["old"]), &BTreeMap::new());
         assert_eq!(d.pools, set(&["8.3"]));
+    }
+
+    #[test]
+    fn proxy_sites_need_no_php_pool() {
+        use crate::config::SiteKind;
+        let mut c = cfg();
+        c.sites[0].kind = Some(SiteKind::Proxy);
+        let d = desired(&c, &set(&["shop"]), &BTreeMap::new());
+        assert!(d.pools.is_empty());
     }
 
     #[test]
