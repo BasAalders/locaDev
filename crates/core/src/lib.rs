@@ -37,6 +37,7 @@ pub mod shims;
 pub mod shortcuts;
 pub mod sitecmd;
 pub mod sites;
+pub mod snapshots;
 pub mod spawn;
 pub mod supervisor;
 pub mod tools;

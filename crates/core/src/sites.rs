@@ -128,6 +128,8 @@ pub enum Holder {
     NewSite,
     /// The Databases page, from Start MariaDB until the owner leaves it.
     Databases,
+    /// A database snapshot or restore, while it runs.
+    Snapshots,
 }
 
 pub struct Sites<E: Effects> {

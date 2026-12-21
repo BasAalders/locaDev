@@ -17,6 +17,7 @@ mod setup;
 mod share;
 mod shortcuts;
 mod sitecmds;
+mod snapshots;
 mod sys;
 mod tray;
 pub mod update;
@@ -53,6 +54,8 @@ pub struct AppState {
     pub installs: install::Installs,
     /// The Commands tab's last command per site.
     pub commands: sitecmds::Commands,
+    /// The database snapshot job, one at a time.
+    pub snapshots: snapshots::SnapJob,
     /// The New Laravel site job, while it runs and until the window dismisses it.
     pub new_site: newsite::JobSlot,
     /// New site and Update: one at a time.
@@ -109,6 +112,7 @@ pub fn run() {
                 warnings: Mutex::new(job_problem.into_iter().collect()),
                 installs: Default::default(),
                 commands: Default::default(),
+                snapshots: Default::default(),
                 new_site: Default::default(),
                 gate: Default::default(),
                 control_up: std::sync::atomic::AtomicBool::new(true),
@@ -197,6 +201,10 @@ pub fn run() {
             git::git_status,
             git::git_pull,
             git::git_fetch,
+            snapshots::snapshot_list,
+            snapshots::snapshot_take,
+            snapshots::snapshot_restore,
+            snapshots::snapshot_delete,
             sitecmds::site_scripts,
             sitecmds::run_site_command,
             sitecmds::stop_site_command,

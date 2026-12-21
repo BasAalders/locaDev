@@ -143,6 +143,30 @@ export const gitOverview = () => invoke<Record<string, GitBrief>>('git_overview'
 export const gitStatus = (name: string) => invoke<GitStatus | null>('git_status', { name });
 export const gitPull = (name: string) => invoke<GitRun>('git_pull', { name });
 export const gitFetch = (name: string) => invoke<GitRun>('git_fetch', { name });
+export interface Snapshot {
+	/** The file name: what restore and delete take. */
+	file: string;
+	db: string;
+	/** YYYYMMDD-HHMMSS, UTC. */
+	stamp: string;
+	label: string | null;
+	size: number;
+	/** Taken by Restore. */
+	auto: boolean;
+}
+
+export interface SnapView {
+	/** null: the site has no database on this PC. */
+	db: string | null;
+	snapshots: Snapshot[];
+	busy: boolean;
+}
+
+export const snapshotList = (name: string) => invoke<SnapView>('snapshot_list', { name });
+/** Returns the new file name. */
+export const snapshotTake = (name: string, label: string) => invoke<string>('snapshot_take', { name, label });
+export const snapshotRestore = (name: string, file: string) => invoke<void>('snapshot_restore', { name, file });
+export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
 export const setSiteScheduler = (name: string, on: boolean) => invoke<void>('set_site_scheduler', { name, on });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */

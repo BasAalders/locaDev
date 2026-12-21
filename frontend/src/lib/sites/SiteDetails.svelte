@@ -41,6 +41,7 @@
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import CommandsCard from '$lib/sites/CommandsCard.svelte';
 	import GitCard from '$lib/sites/GitCard.svelte';
+	import SnapshotsCard from '$lib/sites/SnapshotsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import { update } from '$lib/update';
 
@@ -456,6 +457,9 @@
 
 		{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}
 		{#key d.name}<GitCard name={d.name} />{/key}
+		{#if d.services.some((s) => s.label === 'MariaDB')}
+			{#key d.name}<SnapshotsCard name={d.name} />{/key}
+		{/if}
 
 		<SharePanel site={d} updating={!!$update?.running} autostart={autoShare} onchange={() => void load()} />
 
