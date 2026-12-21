@@ -246,6 +246,24 @@ pub fn write_php_ini(dirs: &DataDirs, minor: &str) -> Result<()> {
     let bundle = crate::cabundle::write_bundle(dirs)?;
     let ini = crate::cabundle::ini_with_ca(&php_ini(&ext, &available), &bundle);
     std::fs::write(dir.join("php.ini"), ini)?;
+    ensure_php_error_log(dirs, minor)
+}
+
+/// Points an existing `php.ini` of `minor` at its `php-errors.log` (once;
+/// the owner's own `error_log` stays) and makes the log's folder.
+pub fn ensure_php_error_log(dirs: &DataDirs, minor: &str) -> Result<()> {
+    let file = dirs.php(minor).join("php.ini");
+    let Ok(ini) = std::fs::read_to_string(&file) else {
+        return Ok(());
+    };
+    let log = dirs.php_errors_log(minor);
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let new = crate::phpini::ensure_error_log(&ini, &log);
+    if new != ini {
+        std::fs::write(&file, new)?;
+    }
     Ok(())
 }
 
@@ -263,6 +281,30 @@ mod tests {
     use super::*;
     use crate::tools::pinned_tools;
     use std::io::Write;
+
+    #[test]
+    fn php_error_log_goes_into_an_existing_ini_and_its_folder_is_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::new(tmp.path().to_path_buf());
+        // No php.ini yet: nothing to do.
+        ensure_php_error_log(&dirs, "8.4").unwrap();
+        assert!(!dirs.php("8.4").join("php.ini").exists());
+        std::fs::create_dir_all(dirs.php("8.4")).unwrap();
+        std::fs::write(dirs.php("8.4").join("php.ini"), "memory_limit = 1G\n").unwrap();
+        ensure_php_error_log(&dirs, "8.4").unwrap();
+        let ini = std::fs::read_to_string(dirs.php("8.4").join("php.ini")).unwrap();
+        assert!(ini.contains("error_log = "), "{ini}");
+        assert!(ini.contains("php-errors.log"));
+        assert!(dirs.php_errors_log("8.4").parent().unwrap().is_dir());
+        assert_eq!(
+            dirs.php_errors_log("8.4"),
+            tmp.path()
+                .join("logs")
+                .join("php")
+                .join("8.4")
+                .join("php-errors.log")
+        );
+    }
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

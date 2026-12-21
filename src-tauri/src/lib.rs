@@ -7,6 +7,7 @@ mod databases;
 mod effects;
 pub mod hosts_helper;
 mod install;
+mod logs;
 mod newsite;
 mod open;
 pub mod path_helper;
@@ -243,6 +244,9 @@ pub fn run() {
             pathcmd::path_switch_on,
             pathcmd::path_fix_system,
             pathcmd::path_restore,
+            logs::site_log,
+            logs::clear_site_log,
+            logs::open_site_log,
             proxy::proxy_check,
             proxy::add_proxy_site,
             proxy::set_proxy_port,

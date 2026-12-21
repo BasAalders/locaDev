@@ -7,10 +7,11 @@ export interface Section {
 	label: string;
 }
 
-export function siteSections(has: { envSwitch: boolean; wordpress?: boolean }): Section[] {
+export function siteSections(has: { envSwitch: boolean; wordpress?: boolean; logs?: boolean }): Section[] {
 	const out: Section[] = [{ id: 'sec-overview', label: 'Overview' }];
 	if (has.envSwitch) out.push({ id: 'sec-env', label: '.env switch' });
 	if (has.wordpress) out.push({ id: 'sec-wordpress', label: 'WordPress' });
 	out.push({ id: 'sec-share', label: 'Share' }, { id: 'sec-output', label: 'Output' });
+	if (has.logs) out.push({ id: 'sec-logs', label: 'Logs' });
 	return out;
 }

@@ -4,18 +4,17 @@ import type { ProcView, SiteDetails } from '$lib/api';
 /** Lines kept per output view. */
 export const MAX_LINES = 5000;
 
-/** All, one per process, Logs, and Install while or after an install. */
+/** All, one per process, and Install while or after an install. laravel.log
+ * is in the Logs card. */
 export function tabs(d: SiteDetails): string[] {
 	const t = ['All', ...d.procs.map((p) => p.name)];
-	// laravel.log: only Laravel sites have one.
-	if (d.kind === 'laravel') t.push('Logs');
 	if (d.install) t.push('Install');
 	return t;
 }
 
 /** The `site_output` tab for a tab label. */
 export function tabId(label: string): string {
-	return label === 'Logs' ? 'logs' : label === 'Install' ? 'install' : label;
+	return label === 'Install' ? 'install' : label;
 }
 
 function lines(text: string): string[] {

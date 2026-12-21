@@ -42,6 +42,7 @@
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import WordPressCard from '$lib/sites/WordPressCard.svelte';
+	import LogsCard from '$lib/sites/LogsCard.svelte';
 	import { update } from '$lib/update';
 	import { optionOf } from 'family-ui/appearance/layout';
 	import { isFull } from 'family-ui/appearance/motion';
@@ -119,7 +120,7 @@
 	let changing = $state<'kind' | 'mariadb' | null>(null);
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
-	const sections = $derived(siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress }));
+	const sections = $derived(siteSections({ envSwitch: !!rows?.envSwitch, wordpress: !!d?.wordpress, logs: !!d?.logs?.length }));
 
 	/** `undo` puts the control back when the change was refused: Svelte does
 	 * not write a value that did not change. */
@@ -590,6 +591,10 @@
 				{/if}
 			</div>
 		</div>
+
+		{#if d.logs?.length}
+			<div id="sec-logs"><LogsCard site={d} /></div>
+		{/if}
 	{/if}
 </div>
 

@@ -208,6 +208,7 @@ impl<E: Effects> Sites<E> {
 
     fn write_off(&self, site: &Site) -> Result<(), String> {
         std::fs::create_dir_all(self.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
+        self.make_log_dir(&site.name)?;
         std::fs::write(
             self.off_page_file(&site.name),
             nginx::render_off_page(&site.name, &site.token),
@@ -219,6 +220,12 @@ impl<E: Effects> Sites<E> {
             nginx::render_site_off(&self.ctx(site)),
         )
         .map_err(io("write the nginx site file"))
+    }
+
+    /// nginx refuses a site whose log folder is missing (`nginx -t` opens it).
+    fn make_log_dir(&self, name: &str) -> Result<(), String> {
+        std::fs::create_dir_all(self.dirs.site_logs(name))
+            .map_err(io("create the site's log folder"))
     }
 
     /// The page nginx shows while the site's port does not answer: Node's
@@ -338,6 +345,7 @@ impl<E: Effects> Sites<E> {
                 _ => nginx::Serve::Php,
             },
             starting_page: self.starting_page_file(&site.name),
+            logs: self.dirs.site_logs(&site.name),
         }
     }
 
@@ -825,6 +833,7 @@ impl<E: Effects> Sites<E> {
         };
         let file = self.vhost_file(name);
         let previous = std::fs::read_to_string(&file).ok();
+        self.make_log_dir(name)?;
         let ctx = self.ctx(&site);
         let conf = if on {
             nginx::render_site_on(&ctx)
@@ -2061,6 +2070,19 @@ mod tests {
             ["cert shop", "nginx -t", "hosts", "reload"]
         );
         assert!(t.sites.on.is_empty());
+    }
+
+    #[test]
+    fn the_sites_log_folder_is_there_before_nginx_checks_it() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let logs = t.sites.dirs.site_logs("shop");
+        assert!(logs.is_dir());
+        std::fs::remove_dir_all(&logs).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        assert!(logs.is_dir(), "made again before the on vhost is tested");
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(conf.contains("nginx-error.log"), "{conf}");
     }
 
     #[test]

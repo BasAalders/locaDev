@@ -285,6 +285,9 @@ impl Effects for RealEffects {
 
     fn start_pool(&mut self, version: &str) -> Result<(), String> {
         let dir = self.dirs.php(version);
+        // PHP's errors go to its own php-errors.log (the Logs card).
+        locadev_core::setup::ensure_php_error_log(&self.dirs, version)
+            .map_err(|e| format!("could not set PHP's error log: {e:#}"))?;
         let ports = php::pool_ports(version, WORKERS);
         let busy = locadev_core::ports::check_ports(&ports);
         if !busy.is_empty() {

@@ -230,6 +230,20 @@ pub fn startup_errors(stdout: &str, stderr: &str) -> Option<String> {
         .map(|l| l.trim().to_string())
 }
 
+/// `log_errors = On` and `error_log = "<path>"`, unless the owner already
+/// set an `error_log` of their own.
+pub fn ensure_error_log(ini: &str, path: &std::path::Path) -> String {
+    if lines(ini)
+        .iter()
+        .any(|(l, _)| key_value(l).is_some_and(|(k, _)| k == "error_log"))
+    {
+        return ini.to_string();
+    }
+    let p = path.to_string_lossy().replace('\\', "/");
+    let ini = set_value(ini, "log_errors", "On");
+    append_line(&ini, &format!("error_log = \"{p}\""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +254,25 @@ mod tests {
             upload_size: u.into(),
             max_execution_time: t.into(),
         }
+    }
+
+    #[test]
+    fn error_log_is_added_once_and_the_owners_own_is_kept() {
+        let ini = "memory_limit = 512M\r\n";
+        let p = std::path::Path::new(r"C:\data\logs\php\8.4\php-errors.log");
+        let once = ensure_error_log(ini, p);
+        assert!(once.starts_with("memory_limit = 512M\r\n"));
+        assert!(once.contains("log_errors = On\r\n"), "{once}");
+        assert!(
+            once.contains(r#"error_log = "C:/data/logs/php/8.4/php-errors.log""#),
+            "{once}"
+        );
+        assert_eq!(ensure_error_log(&once, p), once, "idempotent");
+        let own = "error_log = D:/mine.log\n";
+        assert_eq!(ensure_error_log(own, p), own);
+        // A commented-out line is not the owner's choice.
+        let commented = ";error_log = php_errors.log\n";
+        assert!(ensure_error_log(commented, p).contains("php-errors.log\""));
     }
 
     #[test]

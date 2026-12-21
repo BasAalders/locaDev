@@ -72,6 +72,10 @@ impl DataDirs {
     pub fn site_logs(&self, site: &str) -> PathBuf {
         self.logs().join("sites").join(site)
     }
+    /// `logs\php\<version>\php-errors.log`: PHP's `error_log` (M7 feature 8).
+    pub fn php_errors_log(&self, version: &str) -> PathBuf {
+        self.logs().join("php").join(version).join("php-errors.log")
+    }
     /// `logs\new-site`: one log per step of the New Laravel site job.
     pub fn new_site_logs(&self) -> PathBuf {
         self.logs().join("new-site")

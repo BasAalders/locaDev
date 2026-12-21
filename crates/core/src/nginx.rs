@@ -17,6 +17,8 @@ pub struct SiteCtx {
     /// Served while a Node site's dev server is not answering yet; for a
     /// Proxy site, the "Nothing answers on port N" page.
     pub starting_page: PathBuf,
+    /// `logs\sites\<name>`: the site's own nginx-error.log and nginx-access.log.
+    pub logs: PathBuf,
 }
 
 /// What answers an on site: PHP, WordPress (PHP with its rules), or a
@@ -81,10 +83,26 @@ pub fn render_main(mime_types: &Path, sites_dir: &Path) -> String {
     )
 }
 
+/// The site's own log lines, in every site template.
+fn log_vars(s: &SiteCtx) -> [(&'static str, String); 2] {
+    [
+        ("access_log", q(&s.logs.join("nginx-access.log"))),
+        ("error_log", q(&s.logs.join("nginx-error.log"))),
+    ]
+}
+
+fn fill_site(template: &str, s: &SiteCtx, vars: &[(&str, &str)]) -> String {
+    let logs = log_vars(s);
+    let mut all: Vec<(&str, &str)> = logs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    all.extend_from_slice(vars);
+    fill(template, &all)
+}
+
 pub fn render_site_on(s: &SiteCtx) -> String {
     if let Serve::Node { port } = s.serve {
-        return fill(
+        return fill_site(
             SITE_NODE,
+            s,
             &[
                 ("cert", &q(&s.cert)),
                 ("key", &q(&s.key)),
@@ -95,8 +113,9 @@ pub fn render_site_on(s: &SiteCtx) -> String {
         );
     }
     if let Serve::Proxy { port } = s.serve {
-        return fill(
+        return fill_site(
             SITE_PROXY,
+            s,
             &[
                 ("cert", &q(&s.cert)),
                 ("key", &q(&s.key)),
@@ -116,8 +135,9 @@ pub fn render_site_on(s: &SiteCtx) -> String {
     } else {
         SITE_ON
     };
-    fill(
+    fill_site(
         template,
+        s,
         &[
             ("upstream_servers", &servers),
             ("cert", &q(&s.cert)),
@@ -129,8 +149,9 @@ pub fn render_site_on(s: &SiteCtx) -> String {
 }
 
 pub fn render_site_off(s: &SiteCtx) -> String {
-    fill(
+    fill_site(
         SITE_OFF,
+        s,
         &[
             ("cert", &q(&s.cert)),
             ("key", &q(&s.key)),
@@ -178,6 +199,7 @@ mod tests {
             starting_page: PathBuf::from(
                 r"C:\Users\b\AppData\Local\locaDev\nginx\sites\shop.starting.html",
             ),
+            logs: PathBuf::from(r"C:\Users\b\AppData\Local\locaDev\logs\sites\shop"),
         }
     }
 
@@ -240,6 +262,28 @@ mod tests {
         assert!(!p.contains("a<b"));
         assert!(!p.contains("http-equiv"), "no reload loop");
         assert!(!p.contains("{{"));
+    }
+
+    #[test]
+    fn every_site_template_writes_its_own_logs() {
+        let off = render_site_off(&ctx());
+        let mut all = vec![off];
+        for serve in [
+            Serve::Php,
+            Serve::WordPress,
+            Serve::Node { port: 3100 },
+            Serve::Proxy { port: 8080 },
+        ] {
+            all.push(render_site_on(&SiteCtx { serve, ..ctx() }));
+        }
+        for c in all {
+            for want in [
+                r#"access_log "C:/Users/b/AppData/Local/locaDev/logs/sites/shop/nginx-access.log";"#,
+                r#"error_log "C:/Users/b/AppData/Local/locaDev/logs/sites/shop/nginx-error.log";"#,
+            ] {
+                assert_eq!(c.matches(want).count(), 1, "missing {want}:\n{c}");
+            }
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod gate;
 pub mod hosts;
 pub mod hosts_file;
 pub mod inside;
+pub mod logs;
 pub mod logtail;
 pub mod names;
 pub mod newnode;
