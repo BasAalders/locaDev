@@ -52,7 +52,7 @@ pub fn inspect(site: &Site) -> SiteInfo {
         .is_some_and(|v| v["scripts"]["dev"].is_string());
     let has_artisan = path.join("artisan").is_file();
     let mut framework_seen = None;
-    let (needs, dev) = match site.kind() {
+    let (mut needs, dev) = match site.kind() {
         SiteKind::Laravel => (
             env_needs.unwrap_or_default(),
             dev_plan(composer.as_deref(), has_artisan, has_npm_dev),
@@ -102,6 +102,9 @@ pub fn inspect(site: &Site) -> SiteInfo {
             )
         }
     };
+    if site.dumps && site.kind() != SiteKind::Node {
+        needs.services.insert(Service::Dumps);
+    }
     SiteInfo {
         env_found,
         needs,
@@ -225,6 +228,23 @@ mod tests {
                 i.needs.db.as_ref().map(|d| d.database.as_str()),
                 Some("shop")
             );
+        }
+    }
+
+    #[test]
+    fn send_dumps_needs_the_dump_server_except_on_node() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [
+            SiteKind::Laravel,
+            SiteKind::Php,
+            SiteKind::WordPress,
+            SiteKind::Node,
+        ] {
+            let mut s = site_at(dir.path(), kind);
+            assert!(!inspect(&s).needs.services.contains(&Service::Dumps));
+            s.dumps = true;
+            let has = inspect(&s).needs.services.contains(&Service::Dumps);
+            assert_eq!(has, kind != SiteKind::Node, "{kind:?}");
         }
     }
 

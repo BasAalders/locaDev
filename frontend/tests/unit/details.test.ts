@@ -24,6 +24,7 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		env_switch: { env_found: true, on: false, changes: [], config_cached: false },
 		kind: 'laravel',
 		mariadb: false,
+		dumps: false,
 		port: null,
 		framework: null,
 		share_blocked: null,

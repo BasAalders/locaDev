@@ -25,6 +25,7 @@
 		setSitePhp,
 		setSiteKind,
 		setSiteMariadb,
+		setSiteDumps,
 		openFolder,
 		openInPhpStorm,
 		openTerminal,
@@ -109,13 +110,13 @@
 	});
 	let installing = $state<InstallWhich | null>(null);
 	// Type and the MariaDB switch: one change at a time; errors show under the card.
-	let changing = $state<'kind' | 'mariadb' | null>(null);
+	let changing = $state<'kind' | 'mariadb' | 'dumps' | null>(null);
 	let changeError = $state<string | null>(null);
 	const rows = $derived(d ? detailRows(d) : null);
 
 	/** `undo` puts the control back when the change was refused: Svelte does
 	 * not write a value that did not change. */
-	async function change(what: 'kind' | 'mariadb', f: () => Promise<void>, undo: () => void) {
+	async function change(what: 'kind' | 'mariadb' | 'dumps', f: () => Promise<void>, undo: () => void) {
 		changing = what;
 		changeError = null;
 		try {
@@ -138,6 +139,13 @@
 		const { name: n, mariadb: was } = d;
 		const on = el.checked;
 		void change('mariadb', () => setSiteMariadb(n, on), () => (el.checked = was));
+	}
+
+	function changeDumps(el: HTMLInputElement) {
+		if (!d) return;
+		const { name: n, dumps: was } = d;
+		const on = el.checked;
+		void change('dumps', () => setSiteDumps(n, on), () => (el.checked = was));
 	}
 
 	let tab = $state('All');
@@ -416,17 +424,36 @@
 						{#if phpChanging}<span class="faint small">{d.on ? 'Restarting…' : 'Saving…'}</span>{/if}
 						<a class="small" href="/php">Manage versions</a>
 					</dd>
-					{#if d.kind !== 'node' && phpList.includes(d.php)}
+					{#if d.kind !== 'node'}
 						<dt>Debugging</dt>
-						<dd>
-							{#if xdebugError}
+						<dd class="debug">
+							{#if !phpList.includes(d.php)}
+								<!-- No Xdebug for a PHP that is not installed. -->
+							{:else if xdebugError}
 								<span class="muted">Xdebug's state could not be read.</span>
 							{:else if xdebug === null}
 								<Skeleton height="20px" width="220px" />
 							{:else}
-								<XdebugSwitch minor={d.php} on={xdebug} label={xdebugStatus(d.php, xdebug)} onchange={() => void loadXdebug(d!.php)} />
-								<p class="muted small note">{xdebugScope(d.php)} {XDEBUG_HOW}</p>
+								<div>
+									<XdebugSwitch minor={d.php} on={xdebug} label={xdebugStatus(d.php, xdebug)} onchange={() => void loadXdebug(d!.php)} />
+									<p class="muted small note">{xdebugScope(d.php)} {XDEBUG_HOW}</p>
+								</div>
 							{/if}
+							<div>
+								<label class="switch-label">
+									<input
+										type="checkbox"
+										class="switch"
+										role="switch"
+										checked={d.dumps}
+										disabled={!!changing}
+										onchange={(e) => changeDumps(e.currentTarget)}
+									/>
+									Send dumps to locaDev
+									{#if changing === 'dumps'}<span class="faint small">{d.dumps ? 'Saving…' : 'Getting dumps ready…'}</span>{/if}
+								</label>
+								<p class="muted small note">dump() and dd() show on the <a href="/dumps">Dumps</a> page instead of in the page.</p>
+							</div>
 						</dd>
 					{/if}
 					<dt>Services</dt>
@@ -572,6 +599,14 @@
 		align-items: center;
 		gap: 8px;
 		font-size: var(--text-sm);
+	}
+	.debug {
+		display: grid;
+		gap: 10px;
+	}
+	.debug > div {
+		display: grid;
+		justify-items: start;
 	}
 	.chips {
 		display: flex;

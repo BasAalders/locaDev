@@ -8,6 +8,7 @@ pub mod control;
 pub mod db;
 pub mod dbclient;
 pub mod devscript;
+pub mod dumps;
 pub mod env;
 pub mod envfile;
 pub mod envswitch;

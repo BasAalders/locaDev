@@ -40,6 +40,9 @@ pub struct Site {
     /// A Node site's dev server port (3100-3199), kept between runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// "Send dumps to locaDev": `dump()` goes to the Dumps page (M7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dumps: bool,
 }
 
 impl Site {
@@ -55,6 +58,7 @@ impl Site {
             kind: None,
             mariadb: false,
             port: None,
+            dumps: false,
         }
     }
 
@@ -176,9 +180,10 @@ mod tests {
         assert_eq!(s.kind, None);
         assert!(!s.mariadb);
         assert_eq!(s.port, None);
+        assert!(!s.dumps);
         c.save(&p).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
-        for key in ["\"kind\"", "\"mariadb\"", "\"port\""] {
+        for key in ["\"kind\"", "\"mariadb\"", "\"port\"", "\"dumps\""] {
             assert!(!text.contains(key), "{key} written: {text}");
         }
     }

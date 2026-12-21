@@ -15,15 +15,18 @@ pub enum Service {
     Meilisearch,
     Mailpit,
     Redis,
+    /// The dump server for "Send dumps to locaDev" (M7 design §4).
+    Dumps,
 }
 
 impl Service {
     /// Every service, in start order.
-    pub const ALL: [Service; 4] = [
+    pub const ALL: [Service; 5] = [
         Service::MariaDb,
         Service::Meilisearch,
         Service::Mailpit,
         Service::Redis,
+        Service::Dumps,
     ];
 
     pub fn label(self) -> &'static str {
@@ -32,6 +35,7 @@ impl Service {
             Service::Meilisearch => "Meilisearch",
             Service::Mailpit => "Mailpit",
             Service::Redis => "Redis",
+            Service::Dumps => "Dump server",
         }
     }
 }
@@ -130,6 +134,7 @@ pub fn ports(s: Service) -> &'static [u16] {
         Service::Meilisearch => &[7700],
         Service::Mailpit => &[1025, 8025],
         Service::Redis => &[6379],
+        Service::Dumps => &[9912],
     }
 }
 
@@ -140,6 +145,7 @@ pub fn proc_name(s: Service) -> &'static str {
         Service::Meilisearch => "meilisearch",
         Service::Mailpit => "mailpit",
         Service::Redis => "redis",
+        Service::Dumps => "dumps",
     }
 }
 
@@ -149,6 +155,7 @@ pub fn busy_message(s: Service, port: u16) -> String {
         Service::Meilisearch => "another Meilisearch?",
         Service::Mailpit => "another Mailpit or mail catcher?",
         Service::Redis => "another Redis or Memurai?",
+        Service::Dumps => "another dump server, such as php artisan dump-server?",
     };
     format!("port {port} is already used by another program ({likely}). Stop it, then try again.")
 }
@@ -224,6 +231,23 @@ pub fn spec(dirs: &DataDirs, s: Service) -> ProcSpec {
                     .to_vec(),
             }),
         ),
+        Service::Dumps => {
+            let php = newest_php(dirs).map(|v| dirs.php(&v)).unwrap_or_default();
+            (
+                php.join(exe_name("php")),
+                vec![
+                    // No php.ini (so no Xdebug), only mbstring for VarDumper.
+                    "-n".into(),
+                    "-d".into(),
+                    format!("extension_dir={}", path_arg(php.join("ext"))),
+                    "-d".into(),
+                    "extension=mbstring".into(),
+                    path_arg(crate::dumps::script(dirs)),
+                    path_arg(crate::dumps::log_file(dirs)),
+                ],
+                None,
+            )
+        }
     };
     ProcSpec {
         name: proc_name(s).into(),
@@ -235,6 +259,17 @@ pub fn spec(dirs: &DataDirs, s: Service) -> ProcSpec {
         log: dirs.logs().join(format!("{}.log", proc_name(s))),
         graceful,
     }
+}
+
+/// The newest PHP version in `tools\php` that has a `php.exe` (`8.10` after `8.4`).
+pub fn newest_php(dirs: &DataDirs) -> Option<String> {
+    let entries = std::fs::read_dir(dirs.tools().join("php")).ok()?;
+    let key = |v: &str| -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    entries
+        .flatten()
+        .filter(|e| e.path().join(exe_name("php")).is_file())
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .max_by_key(|v| key(v))
 }
 
 /// The first-run command that makes MariaDB's data folder (`root`, no password).
@@ -345,6 +380,7 @@ mod tests {
             Service::Mailpit,
             Service::Redis,
         ] {
+            // The dump server's address is in its script (`dumps_spec_runs_the_script`).
             let a = spec(&d, s).args.join(" ");
             assert!(a.contains("127.0.0.1"), "{s:?}: {a}");
             assert!(!a.contains("0.0.0.0"), "{s:?}: {a}");
@@ -541,5 +577,49 @@ mod tests {
         assert_eq!(proc_name(Service::Redis), "redis");
         assert!(busy_message(Service::Redis, 6379).contains("Redis"));
         assert_eq!(Service::Redis.label(), "Redis");
+    }
+
+    #[test]
+    fn dumps_spec_runs_the_script_with_the_newest_php() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().into());
+        for v in ["8.3", "8.10", "8.4"] {
+            std::fs::create_dir_all(d.php(v)).unwrap();
+            std::fs::write(d.php(v).join(exe_name("php")), "").unwrap();
+        }
+        std::fs::create_dir_all(d.php("9.0")).unwrap(); // no php.exe
+        let s = spec(&d, Service::Dumps);
+        assert_eq!(s.exe, d.php("8.10").join(exe_name("php")));
+        assert_eq!(s.args[0], "-n", "no php.ini: no Xdebug in the dump server");
+        assert!(
+            s.args.contains(&"extension=mbstring".to_string()),
+            "{:?}",
+            s.args
+        );
+        let n = s.args.len();
+        assert_eq!(
+            s.args[n - 2],
+            d.tool("dumps").join("dump-server.php").to_string_lossy()
+        );
+        assert_eq!(
+            s.args[n - 1],
+            d.logs().join("dumps.jsonl").to_string_lossy()
+        );
+        assert_eq!(s.cwd, d.tool("dumps"));
+        assert_eq!(ports(Service::Dumps), &[9912]);
+        assert_eq!(proc_name(Service::Dumps), "dumps");
+        assert_eq!(Service::Dumps.label(), "Dump server");
+        assert!(busy_message(Service::Dumps, 9912).contains("dump server"));
+    }
+
+    #[test]
+    fn the_dump_server_listens_on_127_only() {
+        let php = crate::dumps::SERVER_PHP;
+        assert!(
+            php.contains("new DumpServer('tcp://127.0.0.1:9912')"),
+            "{php}"
+        );
+        assert!(!php.contains("0.0.0.0"));
+        assert!(!php.contains("$argv[2]"), "the address is not an argument");
     }
 }

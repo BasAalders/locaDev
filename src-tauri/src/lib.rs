@@ -4,6 +4,7 @@ mod certs;
 mod commands;
 mod control_server;
 mod databases;
+mod dumps;
 mod effects;
 pub mod hosts_helper;
 mod install;
@@ -235,6 +236,9 @@ pub fn run() {
             php::php_ini_set,
             php::php_extension_set,
             php::php_set_xdebug,
+            dumps::set_site_dumps,
+            dumps::dumps_list,
+            dumps::dumps_clear,
             php::php_xdebug,
             php::php_ini_edit,
             php::php_restart,

@@ -69,6 +69,8 @@ export interface SiteDetails {
 	/** The .env switch (design §6.12). */
 	env_switch: EnvSwitch;
 	kind: SiteKind;
+	/** "Send dumps to locaDev". */
+	dumps: boolean;
 	/** "Start MariaDB with this site". */
 	mariadb: boolean;
 	/** A Node site's dev server port; null until it first turns on. */
@@ -169,6 +171,21 @@ export const removeSite = (name: string) => invoke<void>('remove_site', { name }
 export const setSiteOn = (name: string, on: boolean) => invoke<void>('set_site_on', { name, on });
 export const setSiteKind = (name: string, kind: SiteKind) => invoke<void>('set_site_kind', { name, kind });
 export const setSiteMariadb = (name: string, on: boolean) => invoke<void>('set_site_mariadb', { name, on });
+export const setSiteDumps = (name: string, on: boolean) => invoke<void>('set_site_dumps', { name, on });
+
+/** One dump() from a site (crates/core/src/dumps.rs). */
+export interface Dump {
+	/** The site's name without `.bas`, when known. */
+	site: string | null;
+	file: string;
+	line: number;
+	/** Unix seconds. */
+	time: number;
+	/** VarDumper's HTML. */
+	html: string;
+}
+export const dumpsList = () => invoke<Dump[]>('dumps_list');
+export const dumpsClear = () => invoke<void>('dumps_clear');
 /** Returns the keys Restore left because the owner changed them. */
 export const setEnvSwitch = (name: string, on: boolean) => invoke<string[]>('set_env_switch', { name, on });
 export const openSite = (name: string) => invoke<void>('open_site', { name });
