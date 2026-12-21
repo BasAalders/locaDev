@@ -9,6 +9,7 @@ pub mod db;
 pub mod dbclient;
 pub mod devscript;
 pub mod env;
+pub mod envedit;
 pub mod envfile;
 pub mod envswitch;
 pub mod gate;

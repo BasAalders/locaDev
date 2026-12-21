@@ -5,6 +5,7 @@ mod commands;
 mod control_server;
 mod databases;
 mod effects;
+mod envedit;
 mod git;
 pub mod hosts_helper;
 mod install;
@@ -205,6 +206,9 @@ pub fn run() {
             snapshots::snapshot_take,
             snapshots::snapshot_restore,
             snapshots::snapshot_delete,
+            envedit::env_open,
+            envedit::env_save,
+            envedit::env_create,
             sitecmds::site_scripts,
             sitecmds::run_site_command,
             sitecmds::stop_site_command,

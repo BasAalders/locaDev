@@ -167,6 +167,19 @@ export const snapshotList = (name: string) => invoke<SnapView>('snapshot_list', 
 export const snapshotTake = (name: string, label: string) => invoke<string>('snapshot_take', { name, label });
 export const snapshotRestore = (name: string, file: string) => invoke<void>('snapshot_restore', { name, file });
 export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
+export interface EnvOpen {
+	exists: boolean;
+	text: string;
+	/** Fingerprint of the file as opened; Save sends it back. */
+	hash: string;
+	/** No .env, but a .env.example to make one from. */
+	example: boolean;
+}
+
+export const envOpen = (name: string) => invoke<EnvOpen>('env_open', { name });
+/** Rejects with `{kind: 'changed'}` when the file changed on disk, or `{kind: 'error', message}`. Returns the new hash. */
+export const envSave = (name: string, text: string, hash: string) => invoke<string>('env_save', { name, text, hash });
+export const envCreate = (name: string) => invoke<EnvOpen>('env_create', { name });
 export const setSiteScheduler = (name: string, on: boolean) => invoke<void>('set_site_scheduler', { name, on });
 
 /** One .env key the switch changes (off) or changed (on). `from` null: the key was missing. */

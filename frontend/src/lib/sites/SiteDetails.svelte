@@ -40,6 +40,7 @@
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
 	import CommandsCard from '$lib/sites/CommandsCard.svelte';
+	import EnvEditor from '$lib/sites/EnvEditor.svelte';
 	import GitCard from '$lib/sites/GitCard.svelte';
 	import SnapshotsCard from '$lib/sites/SnapshotsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
@@ -299,10 +300,12 @@
 					<Button variant="ghost" icon={FolderOpen} iconOnly aria-label="Open the folder of {name}" title="Open folder" onclick={() => act(() => openFolder(name), "The folder didn't open")} />
 					<Button variant="ghost" icon={SquareTerminal} iconOnly aria-label="Open terminal here for {name}" title="Open terminal here" onclick={() => act(() => openTerminal(name), "The terminal didn't open")} />
 					<Button variant="ghost" icon={Code} iconOnly aria-label="Open {name} in PhpStorm" title="Open in PhpStorm" onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")} />
+					{#key d.name}<EnvEditor site={d} compact onchange={() => void load()} />{/key}
 				{:else}
 					<Button variant="ghost" icon={FolderOpen} onclick={() => act(() => openFolder(name), "The folder didn't open")}>Folder</Button>
 					<Button variant="ghost" icon={SquareTerminal} onclick={() => act(() => openTerminal(name), "The terminal didn't open")}>Terminal</Button>
 					<Button variant="ghost" icon={Code} onclick={() => act(() => openInPhpStorm(name), "PhpStorm didn't open")}>PhpStorm</Button>
+					{#key d.name}<EnvEditor site={d} onchange={() => void load()} />{/key}
 				{/if}
 			</div>
 		{/if}
