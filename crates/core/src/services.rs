@@ -1,5 +1,5 @@
-//! The services a site needs (design §6.4): MariaDB and Meilisearch from its
-//! `.env`; Mailpit always runs and is never a site's need.
+//! The services a site needs (design §6.4): MariaDB, Meilisearch and Redis
+//! from its `.env`; Mailpit always runs and is never a site's need.
 
 use crate::paths::DataDirs;
 use crate::setup::exe_name;
@@ -14,14 +14,24 @@ pub enum Service {
     MariaDb,
     Meilisearch,
     Mailpit,
+    Redis,
 }
 
 impl Service {
+    /// Every service, in start order.
+    pub const ALL: [Service; 4] = [
+        Service::MariaDb,
+        Service::Meilisearch,
+        Service::Mailpit,
+        Service::Redis,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Service::MariaDb => "MariaDB",
             Service::Meilisearch => "Meilisearch",
             Service::Mailpit => "Mailpit",
+            Service::Redis => "Redis",
         }
     }
 }
@@ -70,7 +80,47 @@ pub fn needs(env: &BTreeMap<String, String>) -> Needs {
     if get("SCOUT_DRIVER").is_some_and(|d| d.eq_ignore_ascii_case("meilisearch")) {
         n.services.insert(Service::Meilisearch);
     }
+    redis_needs(&get, &mut n);
     n
+}
+
+/// The `.env` keys that put a Laravel feature on Redis (M7 design §3).
+const REDIS_KEYS: [&str; 5] = [
+    "CACHE_STORE",
+    "CACHE_DRIVER",
+    "SESSION_DRIVER",
+    "QUEUE_CONNECTION",
+    "BROADCAST_CONNECTION",
+];
+
+/// Redis when a feature uses it and `REDIS_HOST` is this PC. A missing
+/// `REDIS_HOST` counts as this PC: that is Laravel's own default.
+fn redis_needs<'a>(get: &impl Fn(&str) -> Option<&'a str>, n: &mut Needs) {
+    if !REDIS_KEYS
+        .iter()
+        .any(|k| get(k).is_some_and(|v| v.eq_ignore_ascii_case("redis")))
+    {
+        return;
+    }
+    if let Some(h) = get("REDIS_HOST").filter(|h| !matches!(*h, "127.0.0.1" | "localhost")) {
+        n.notes.push(format!(
+            "REDIS_HOST is \"{h}\", not this PC: locaDev does not start Redis for it"
+        ));
+        return;
+    }
+    if let Some(p) = get("REDIS_PORT").filter(|p| *p != "6379") {
+        n.notes.push(format!(
+            "REDIS_PORT is \"{p}\", not 6379: locaDev does not start Redis for it"
+        ));
+        return;
+    }
+    n.services.insert(Service::Redis);
+    if !get("REDIS_CLIENT").is_some_and(|c| c.eq_ignore_ascii_case("predis")) {
+        n.notes.push(
+            "locaDev's PHP has no phpredis extension: set REDIS_CLIENT=predis and run composer require predis/predis"
+                .into(),
+        );
+    }
 }
 
 /// The ports a service listens on, all on `127.0.0.1`.
@@ -79,6 +129,7 @@ pub fn ports(s: Service) -> &'static [u16] {
         Service::MariaDb => &[3306],
         Service::Meilisearch => &[7700],
         Service::Mailpit => &[1025, 8025],
+        Service::Redis => &[6379],
     }
 }
 
@@ -88,6 +139,7 @@ pub fn proc_name(s: Service) -> &'static str {
         Service::MariaDb => "mariadb",
         Service::Meilisearch => "meilisearch",
         Service::Mailpit => "mailpit",
+        Service::Redis => "redis",
     }
 }
 
@@ -96,6 +148,7 @@ pub fn busy_message(s: Service, port: u16) -> String {
         Service::MariaDb => "an installed MySQL service?",
         Service::Meilisearch => "another Meilisearch?",
         Service::Mailpit => "another Mailpit or mail catcher?",
+        Service::Redis => "another Redis or Memurai?",
     };
     format!("port {port} is already used by another program ({likely}). Stop it, then try again.")
 }
@@ -151,6 +204,25 @@ pub fn spec(dirs: &DataDirs, s: Service) -> ProcSpec {
                 path_arg(data.join("mailpit").join("mailpit.db")),
             ],
             None,
+        ),
+        Service::Redis => (
+            tool.join(exe_name("redis-server")),
+            vec![
+                "--bind".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "6379".into(),
+                "--protected-mode".into(),
+                "yes".into(),
+                "--dir".into(),
+                path_arg(data.join("redis")),
+            ],
+            Some(ProcSpecStop {
+                exe: tool.join(exe_name("redis-cli")),
+                args: ["-h", "127.0.0.1", "-p", "6379", "shutdown"]
+                    .map(String::from)
+                    .to_vec(),
+            }),
         ),
     };
     ProcSpec {
@@ -267,7 +339,12 @@ mod tests {
     #[test]
     fn every_service_binds_127() {
         let d = DataDirs::new("/data".into());
-        for s in [Service::MariaDb, Service::Meilisearch, Service::Mailpit] {
+        for s in [
+            Service::MariaDb,
+            Service::Meilisearch,
+            Service::Mailpit,
+            Service::Redis,
+        ] {
             let a = spec(&d, s).args.join(" ");
             assert!(a.contains("127.0.0.1"), "{s:?}: {a}");
             assert!(!a.contains("0.0.0.0"), "{s:?}: {a}");
@@ -369,5 +446,100 @@ mod tests {
         let n = needs(&env(&[("SCOUT_DRIVER", "meilisearch")]));
         assert_eq!(n.services, BTreeSet::from([Service::Meilisearch]));
         assert!(!n.services.contains(&Service::Mailpit));
+    }
+
+    #[test]
+    fn each_redis_key_needs_redis() {
+        for key in [
+            "CACHE_STORE",
+            "CACHE_DRIVER",
+            "SESSION_DRIVER",
+            "QUEUE_CONNECTION",
+            "BROADCAST_CONNECTION",
+        ] {
+            for host in [None, Some("127.0.0.1"), Some("localhost")] {
+                let mut pairs = vec![(key, "Redis"), ("REDIS_CLIENT", "predis")];
+                if let Some(h) = host {
+                    pairs.push(("REDIS_HOST", h));
+                }
+                let n = needs(&env(&pairs));
+                assert_eq!(
+                    n.services,
+                    BTreeSet::from([Service::Redis]),
+                    "{key} {host:?}"
+                );
+                assert!(n.notes.is_empty(), "{key}: {:?}", n.notes);
+            }
+        }
+    }
+
+    #[test]
+    fn redis_elsewhere_is_not_started() {
+        let n = needs(&env(&[("CACHE_STORE", "redis"), ("REDIS_HOST", "redis")]));
+        assert!(n.services.is_empty());
+        assert!(
+            n.notes[0].contains("REDIS_HOST is \"redis\""),
+            "{:?}",
+            n.notes
+        );
+        let n = needs(&env(&[("SESSION_DRIVER", "redis"), ("REDIS_PORT", "6380")]));
+        assert!(n.services.is_empty());
+        assert!(n.notes[0].contains("6380"), "{:?}", n.notes);
+    }
+
+    #[test]
+    fn nothing_on_redis_needs_no_redis() {
+        let n = needs(&env(&[
+            ("REDIS_HOST", "127.0.0.1"),
+            ("CACHE_STORE", "database"),
+            ("SESSION_DRIVER", "file"),
+            ("QUEUE_CONNECTION", "sync"),
+        ]));
+        assert!(n.services.is_empty());
+        assert!(n.notes.is_empty());
+    }
+
+    #[test]
+    fn phpredis_is_named_as_missing() {
+        for client in [None, Some("phpredis")] {
+            let mut pairs = vec![("CACHE_STORE", "redis")];
+            if let Some(c) = client {
+                pairs.push(("REDIS_CLIENT", c));
+            }
+            let n = needs(&env(&pairs));
+            assert!(n.services.contains(&Service::Redis));
+            assert!(
+                n.notes.iter().any(|x| x.contains("predis")),
+                "{:?}",
+                n.notes
+            );
+        }
+    }
+
+    #[test]
+    fn redis_spec_is_local_and_keeps_its_data() {
+        let d = DataDirs::new("/data".into());
+        let s = spec(&d, Service::Redis);
+        let a = s.args.clone();
+        let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
+        assert!(pair("--bind", "127.0.0.1"), "{a:?}");
+        assert!(pair("--port", "6379"), "{a:?}");
+        assert!(pair("--protected-mode", "yes"), "{a:?}");
+        assert!(
+            pair("--dir", &d.data().join("redis").to_string_lossy()),
+            "{a:?}"
+        );
+        assert!(
+            s.exe
+                .ends_with(format!("redis/{}", exe_name("redis-server")))
+        );
+        let g = s.graceful.unwrap();
+        assert!(g.exe.ends_with(format!("redis/{}", exe_name("redis-cli"))));
+        assert_eq!(g.args.last().unwrap(), "shutdown");
+        assert!(g.args.contains(&"127.0.0.1".to_string()));
+        assert_eq!(ports(Service::Redis), &[6379]);
+        assert_eq!(proc_name(Service::Redis), "redis");
+        assert!(busy_message(Service::Redis, 6379).contains("Redis"));
+        assert_eq!(Service::Redis.label(), "Redis");
     }
 }

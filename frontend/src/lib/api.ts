@@ -11,7 +11,7 @@ export interface SiteView {
 	php: string;
 	kind: SiteKind;
 	on: boolean;
-	/** Services its .env asks for: "MariaDB", "Meilisearch". */
+	/** Services its .env asks for: "MariaDB", "Meilisearch", "Redis". */
 	services: string[];
 	share: ShareView | null;
 }

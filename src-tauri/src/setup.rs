@@ -120,6 +120,7 @@ pub fn run(app: &AppHandle, dirs: &DataDirs, default_php: &str) -> Result<(), St
                 None,
             )),
             Part::WpCli => downloads.push(("WP-CLI (WordPress)".into(), pinned("wp-cli"), None)),
+            Part::Redis => downloads.push(("Redis".into(), pinned("redis"), None)),
             Part::NginxConfig | Part::Ca => {}
         }
     }

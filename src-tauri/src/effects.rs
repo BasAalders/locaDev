@@ -104,6 +104,7 @@ fn service_timeout(s: Service) -> Duration {
         Service::MariaDb => Duration::from_secs(20),
         Service::Meilisearch => Duration::from_secs(10),
         Service::Mailpit => Duration::from_secs(5),
+        Service::Redis => Duration::from_secs(10),
     }
 }
 

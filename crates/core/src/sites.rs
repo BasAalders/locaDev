@@ -1707,6 +1707,22 @@ mod tests {
     }
 
     #[test]
+    fn a_laravel_site_on_redis_starts_redis_and_stops_it_after() {
+        let mut t = setup();
+        laravel(
+            &t.projects.join("shop"),
+            Some("CACHE_STORE=redis\nREDIS_CLIENT=predis\n"),
+        );
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.effects.calls.clear();
+        t.sites.set_on("shop", true).unwrap();
+        assert!(t.sites.effects.calls.contains(&"start redis".to_string()));
+        assert_eq!(t.sites.needs["shop"], BTreeSet::from([Service::Redis]));
+        t.sites.set_on("shop", false).unwrap();
+        assert_eq!(t.sites.effects.calls.last().unwrap(), "stop redis");
+    }
+
+    #[test]
     fn a_service_that_fails_rolls_back() {
         let mut t = setup();
         laravel(

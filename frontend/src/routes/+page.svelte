@@ -270,7 +270,7 @@
 
 	{#if status && setupAction(status) === 'offer'}
 		<Alert tone="info" title="locaDev needs a few more tools">
-			<p>Your sites are served as before. Services (MariaDB, Meilisearch), Mail and dev processes need Composer, Node, MariaDB, Meilisearch and Mailpit, Share needs cloudflared, and WordPress sites need WP-CLI. Setup downloads the missing ones.</p>
+			<p>Your sites are served as before. Services (MariaDB, Meilisearch, Redis), Mail and dev processes need Composer, Node, MariaDB, Meilisearch, Redis and Mailpit, Share needs cloudflared, and WordPress sites need WP-CLI. Setup downloads the missing ones.</p>
 			{#snippet action()}
 				<Button size="sm" variant="primary" icon={Download} onclick={() => goto('/setup')}>Set up</Button>
 			{/snippet}

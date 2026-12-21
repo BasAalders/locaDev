@@ -25,7 +25,7 @@ pub struct SiteView {
     pub php: String,
     pub kind: SiteKind,
     pub on: bool,
-    /// The services its `.env` asks for ("MariaDB", "Meilisearch").
+    /// The services its `.env` asks for ("MariaDB", "Meilisearch", "Redis").
     pub services: Vec<String>,
     pub share: Option<crate::share::ShareView>,
 }

@@ -1,5 +1,6 @@
 //! Tools locaDev downloads into its data folder: nginx, mkcert, PHP,
-//! Composer, Node, MariaDB, Meilisearch, Mailpit, cloudflared and WP-CLI.
+//! Composer, Node, MariaDB, Meilisearch, Mailpit, cloudflared, WP-CLI and
+//! Redis; Xdebug per PHP version.
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -132,6 +133,21 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
             ),
             kind: ToolKind::Exe {
                 file_name: "wp-cli.phar",
+            },
+        },
+        ToolSpec {
+            id: "redis",
+            version: "8.12.2".into(),
+            // github.com/redis-windows/redis-windows: Redis built for Windows
+            // with MSYS2, released on GitHub for every Redis release.
+            url: "https://github.com/redis-windows/redis-windows/releases/download/8.12.2/Redis-8.12.2-Windows-x64-msys2.zip"
+                .into(),
+            // Hashed here: the release has no checksum file.
+            sha256: Some(
+                "885bbe7c561448d65b7330a74b173a215a9003ef6299eaf765d6e0f9f775c16a".into(),
+            ),
+            kind: ToolKind::Zip {
+                strip_top_dir: true,
             },
         },
     ]
@@ -433,6 +449,29 @@ mod tests {
             wp.kind,
             ToolKind::Exe {
                 file_name: "wp-cli.phar"
+            }
+        );
+    }
+
+    #[test]
+    fn redis_is_pinned_to_its_hash() {
+        let r = pinned_tools()
+            .into_iter()
+            .find(|t| t.id == "redis")
+            .unwrap();
+        assert_eq!(r.version, "8.12.2");
+        assert_eq!(
+            r.url,
+            "https://github.com/redis-windows/redis-windows/releases/download/8.12.2/Redis-8.12.2-Windows-x64-msys2.zip"
+        );
+        assert_eq!(
+            r.sha256.as_deref(),
+            Some("885bbe7c561448d65b7330a74b173a215a9003ef6299eaf765d6e0f9f775c16a")
+        );
+        assert_eq!(
+            r.kind,
+            ToolKind::Zip {
+                strip_top_dir: true
             }
         );
     }

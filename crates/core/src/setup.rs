@@ -32,6 +32,8 @@ pub enum Part {
     Cloudflared,
     /// WordPress sites (M6b).
     WpCli,
+    /// Redis for Laravel's cache, sessions and queues (M7).
+    Redis,
 }
 
 /// A missing web-server part (nginx, mkcert, PHP, nginx's settings, the CA):
@@ -106,6 +108,10 @@ pub fn missing_parts(dirs: &DataDirs, default_php: &str) -> Vec<Part> {
             dirs.tool("cloudflared").join(exe_name("cloudflared")),
         ),
         (Part::WpCli, dirs.tool("wp-cli").join("wp-cli.phar")),
+        (
+            Part::Redis,
+            dirs.tool("redis").join(exe_name("redis-server")),
+        ),
     ];
     for (part, file) in tools {
         if !file.is_file() {
@@ -354,7 +360,8 @@ mod tests {
                 Part::Meilisearch,
                 Part::Mailpit,
                 Part::Cloudflared,
-                Part::WpCli
+                Part::WpCli,
+                Part::Redis
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -364,6 +371,7 @@ mod tests {
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
         touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
         touch(&d.tool("wp-cli").join("wp-cli.phar"));
+        touch(&d.tool("redis").join(exe_name("redis-server")));
         touch(&d.tools().join("nginx").join(exe_name("nginx")));
         touch(&d.tools().join("mkcert").join(exe_name("mkcert")));
         touch(&d.php("8.4").join(exe_name("php-cgi")));
@@ -395,7 +403,8 @@ mod tests {
                 Part::Meilisearch,
                 Part::Mailpit,
                 Part::Cloudflared,
-                Part::WpCli
+                Part::WpCli,
+                Part::Redis
             ]
         );
         touch(&d.tool("composer").join("composer.phar"));
@@ -405,6 +414,7 @@ mod tests {
         touch(&d.tool("mailpit").join(exe_name("mailpit")));
         touch(&d.tool("cloudflared").join(exe_name("cloudflared")));
         touch(&d.tool("wp-cli").join("wp-cli.phar"));
+        touch(&d.tool("redis").join(exe_name("redis-server")));
         assert!(missing_parts(&d, "8.4").is_empty());
     }
 
@@ -435,6 +445,16 @@ mod tests {
         touch(&d.tool("wp-cli").join("wp-cli.phar"));
         assert!(!missing_parts(&d, "8.4").contains(&Part::WpCli));
         assert!(!first_run(&[Part::WpCli]));
+    }
+
+    #[test]
+    fn missing_parts_lists_redis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().join("locaDev"));
+        assert!(missing_parts(&d, "8.4").contains(&Part::Redis));
+        touch(&d.tool("redis").join(exe_name("redis-server")));
+        assert!(!missing_parts(&d, "8.4").contains(&Part::Redis));
+        assert!(!first_run(&[Part::Redis]));
     }
 
     #[test]

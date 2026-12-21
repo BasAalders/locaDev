@@ -92,6 +92,10 @@ pub fn plan(text: &str, name: &str) -> Vec<Change> {
             }
         }
     }
+    // Sail's `REDIS_HOST=redis`; a missing key is already Laravel's 127.0.0.1.
+    if has_value(env.get("REDIS_HOST")) {
+        wanted.push(("REDIS_HOST", "127.0.0.1".into()));
+    }
     wanted
         .into_iter()
         .filter(|(k, v)| env.get(*k) != Some(v))
@@ -430,8 +434,16 @@ mod tests {
         let c = plan(SAIL, "shop");
         assert_eq!(
             keys(&c),
-            ["APP_URL", "DB_HOST", "MEILISEARCH_HOST", "MAIL_HOST"]
+            [
+                "APP_URL",
+                "DB_HOST",
+                "MEILISEARCH_HOST",
+                "MAIL_HOST",
+                "REDIS_HOST"
+            ]
         );
+        assert_eq!(c[4].from.as_deref(), Some("redis"));
+        assert_eq!(c[4].to, "127.0.0.1");
         assert_eq!(
             c[1],
             Change {
@@ -441,6 +453,14 @@ mod tests {
             }
         );
         assert_eq!(c[0].to, "https://shop.bas");
+    }
+
+    #[test]
+    fn plan_leaves_a_local_or_missing_redis_host_alone() {
+        for text in ["REDIS_HOST=127.0.0.1\n", "REDIS_HOST=\n", "X=1\n"] {
+            let c = plan(&format!("APP_URL=https://shop.bas\n{text}"), "shop");
+            assert!(c.is_empty(), "{text}: {c:?}");
+        }
     }
 
     #[test]
@@ -589,7 +609,7 @@ mod tests {
         let original = SAIL.replace('\n', "\r\n");
         std::fs::write(s.path.join(".env"), &original).unwrap();
         let v = status(&dirs, &s);
-        assert!(v.env_found && !v.on && v.changes.len() == 4);
+        assert!(v.env_found && !v.on && v.changes.len() == 5);
 
         switch_on(&dirs, &s).unwrap();
         let now = std::fs::read_to_string(s.path.join(".env")).unwrap();
