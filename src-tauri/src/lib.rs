@@ -55,6 +55,8 @@ pub struct AppState {
     pub gate: std::sync::Arc<locadev_core::gate::Gate>,
     /// False once the control server failed to start (Settings' port list).
     pub control_up: std::sync::atomic::AtomicBool,
+    /// Per WordPress site, the last Bring in that can be put back.
+    pub wp_restores: wordpress::Restores,
 }
 
 fn job_warning(e: &str) -> String {
@@ -107,6 +109,7 @@ pub fn run() {
                 new_site: Default::default(),
                 gate: Default::default(),
                 control_up: std::sync::atomic::AtomicBool::new(true),
+                wp_restores: Default::default(),
             });
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) {
@@ -210,6 +213,11 @@ pub fn run() {
             newsite::create_new_node_app,
             newsite::new_wp_check,
             newsite::create_new_wordpress,
+            wordpress::wp_import_preview,
+            wordpress::wp_bring_in,
+            wordpress::wp_restore,
+            wordpress::wp_restore_dismiss,
+            wordpress::wp_fix_address,
             newsite::new_site_status,
             newsite::new_site_output,
             newsite::cancel_new_site,

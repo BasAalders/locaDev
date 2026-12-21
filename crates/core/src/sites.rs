@@ -128,6 +128,8 @@ pub enum Holder {
     NewSite,
     /// The Databases page, from Start MariaDB until the owner leaves it.
     Databases,
+    /// Bring in a database (and Put the old database back) while it runs.
+    Import,
 }
 
 pub struct Sites<E: Effects> {

@@ -2,6 +2,7 @@
 //! builds and tests on Linux.
 
 pub mod autostart;
+pub mod clock;
 pub mod elevate;
 pub mod env_path;
 pub mod job;

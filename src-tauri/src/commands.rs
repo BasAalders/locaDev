@@ -582,7 +582,15 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             port: site.port,
             framework: info.framework.map(|f| f.label().to_string()),
             share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),
-            wordpress: crate::wordpress::wp_view(site, None),
+            wordpress: crate::wordpress::wp_view(
+                site,
+                state
+                    .wp_restores
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&site.name)
+                    .cloned(),
+            ),
         })
     })
     .await

@@ -9,6 +9,8 @@ pub enum Work {
     Update,
     /// Installing, updating or removing PHP, or building the PATH tools.
     Php,
+    /// Bring in a database, Put the old database back, Fix address.
+    Import,
 }
 
 impl Work {
@@ -18,6 +20,7 @@ impl Work {
             Work::NewSite => "A new site is being made.",
             Work::Update => "locaDev is updating. Try again when it has restarted.",
             Work::Php => "PHP is being installed or changed.",
+            Work::Import => "A database is being brought in.",
         }
     }
 }
@@ -69,6 +72,14 @@ mod tests {
         assert_eq!(gate.current(), None);
         let _update = gate.begin(Work::Update).unwrap();
         assert_eq!(gate.begin(Work::NewSite).err(), Some(Work::Update));
+    }
+
+    #[test]
+    fn an_import_says_what_it_is() {
+        assert_eq!(Work::Import.busy(), "A database is being brought in.");
+        let gate = Arc::new(Gate::default());
+        let _p = gate.begin(Work::Import).unwrap();
+        assert_eq!(gate.begin(Work::NewSite).err(), Some(Work::Import));
     }
 
     #[test]
