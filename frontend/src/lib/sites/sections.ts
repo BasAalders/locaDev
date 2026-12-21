@@ -12,6 +12,7 @@ export function siteSections(has: {
 	wordpress?: boolean;
 	git?: boolean;
 	snapshots?: boolean;
+	logs?: boolean;
 }): Section[] {
 	const out: Section[] = [{ id: 'sec-overview', label: 'Overview' }];
 	if (has.envSwitch) out.push({ id: 'sec-env', label: '.env switch' });
@@ -20,5 +21,6 @@ export function siteSections(has: {
 	if (has.git) out.push({ id: 'sec-git', label: 'Git' });
 	if (has.snapshots) out.push({ id: 'sec-snapshots', label: 'Snapshots' });
 	out.push({ id: 'sec-share', label: 'Share' }, { id: 'sec-output', label: 'Output' });
+	if (has.logs) out.push({ id: 'sec-logs', label: 'Logs' });
 	return out;
 }

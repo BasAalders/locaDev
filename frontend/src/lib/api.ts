@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 /** A site's type (M6). */
-export type SiteKind = 'laravel' | 'php' | 'wordpress' | 'node';
+export type SiteKind = 'laravel' | 'php' | 'wordpress' | 'node' | 'proxy';
 
 export interface SiteView {
 	name: string;
@@ -85,6 +85,8 @@ export interface SiteDetails {
 	scheduler: boolean;
 	/** The Commands card's last command. */
 	command: CommandView | null;
+	/** The Logs card's sources for this site's kind. */
+	logs: LogSource[];
 }
 
 /** One address setting in wp-config.php that is not the site's own. */
@@ -652,3 +654,36 @@ export const pathSwitchOn = () => invoke<void>('path_switch_on');
 export const pathFixSystem = () => invoke<void>('path_fix_system');
 export const pathRestore = () => invoke<void>('path_restore');
 export const phpVersions = () => invoke<string[]>('php_versions');
+
+// Proxy sites (M7 feature 6).
+export interface ProxyTarget {
+	name: string;
+	url: string;
+}
+export const proxyCheck = (name: string) => invoke<ProxyTarget>('proxy_check', { name });
+/** Adds the site and turns it on; returns its name. */
+export const addProxySite = (name: string, port: number) => invoke<string>('add_proxy_site', { name, port });
+export const setProxyPort = (name: string, port: number) => invoke<void>('set_proxy_port', { name, port });
+
+// A site's logs (M7 feature 8).
+export interface LogSource {
+	/** "laravel", "nginx-error", "nginx-access" or "php". */
+	id: string;
+	label: string;
+}
+export const siteLog = (name: string, source: string, offset: number) =>
+	invoke<OutputChunk>('site_log', { name, source, offset });
+export const clearSiteLog = (name: string, source: string) => invoke<void>('clear_site_log', { name, source });
+export const openSiteLog = (name: string, source: string) => invoke<void>('open_site_log', { name, source });
+
+// Doctor (M7 feature 11).
+export type DoctorFix = 'restart-web-server' | 'write-hosts' | 'renew-certs' | 'set-up';
+export interface DoctorCheck {
+	id: string;
+	title: string;
+	state: 'ok' | 'warn' | 'problem';
+	detail: string;
+	fix: DoctorFix | null;
+}
+export const doctorChecks = () => invoke<DoctorCheck[]>('doctor_checks');
+export const doctorFix = (fix: DoctorFix) => invoke<void>('doctor_fix', { fix });

@@ -31,14 +31,14 @@ function details(over: Partial<SiteDetails> = {}): SiteDetails {
 		wordpress: null,
 		scheduler: false,
 		command: null,
+		logs: [],
 		...over
 	};
 }
 
 describe('site details', () => {
-	it('tabs are All, each process, Logs', () => {
-		expect(tabs(details())).toEqual(['All', 'queue', 'vite', 'Logs']);
-		// Logs is laravel.log: only Laravel sites have one.
+	it('tabs are All and each process; laravel.log moved to the Logs card', () => {
+		expect(tabs(details())).toEqual(['All', 'queue', 'vite']);
 		expect(tabs(details({ kind: 'node', procs: [{ name: 'dev', state: 'running', last_lines: [] }] }))).toEqual(['All', 'dev']);
 		expect(tabs(details({ kind: 'php', procs: [] }))).toEqual(['All']);
 	});
@@ -48,7 +48,6 @@ describe('site details', () => {
 			'All',
 			'queue',
 			'vite',
-			'Logs',
 			'Install'
 		]);
 	});

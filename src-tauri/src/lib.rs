@@ -4,17 +4,20 @@ mod certs;
 mod commands;
 mod control_server;
 mod databases;
+mod doctor;
 mod dumps;
 mod effects;
 mod envedit;
 mod git;
 pub mod hosts_helper;
 mod install;
+mod logs;
 mod newsite;
 mod open;
 pub mod path_helper;
 mod pathcmd;
 mod php;
+mod proxy;
 mod setup;
 mod share;
 mod shortcuts;
@@ -273,6 +276,14 @@ pub fn run() {
             pathcmd::path_switch_on,
             pathcmd::path_fix_system,
             pathcmd::path_restore,
+            doctor::doctor_checks,
+            doctor::doctor_fix,
+            logs::site_log,
+            logs::clear_site_log,
+            logs::open_site_log,
+            proxy::proxy_check,
+            proxy::add_proxy_site,
+            proxy::set_proxy_port,
         ])
         .build(tauri::generate_context!());
     // The app has no console: a failure here must be shown, not printed.

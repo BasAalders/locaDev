@@ -18,7 +18,8 @@
 	import Skeleton from 'family-ui/ui/Skeleton.svelte';
 	import StatTile from 'family-ui/ui/StatTile.svelte';
 	import { toast } from 'family-ui/stores/toast';
-	import { dashboard, setSiteOn, type DashboardView, type UsageRow } from '$lib/api';
+	import { dashboard, doctorChecks, setSiteOn, type DashboardView, type UsageRow } from '$lib/api';
+	import { dashboardLine } from '$lib/doctor';
 	import { countOf, formatCpu, formatMem, usedByText, whole } from '$lib/dashboard';
 	import { errorMessage } from '$lib/sites/sites';
 
@@ -66,7 +67,13 @@
 		return total > 0 ? Math.min(1, row.mem / total) : 0;
 	}
 
+	// Doctor's checks, once per visit: a line here when one is a problem.
+	let doctorLine = $state<string | null>(null);
+
 	onMount(() => {
+		void doctorChecks()
+			.then((c) => (doctorLine = dashboardLine(c)))
+			.catch(() => {});
 		load();
 		const timer = setInterval(load, POLL_MS);
 		return () => clearInterval(timer);
@@ -81,6 +88,12 @@
 		</div>
 		<LayoutMenu slot="dashboard" />
 	</div>
+
+	{#if doctorLine}
+		<Alert tone="warning" title={doctorLine}>
+			<span><a href="/doctor">Open Doctor</a> to see what is wrong and fix it.</span>
+		</Alert>
+	{/if}
 
 	{#if loadError}
 		<Alert tone="danger" title="The numbers didn't load">

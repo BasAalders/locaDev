@@ -153,6 +153,21 @@ impl RealEffects {
         a
     }
 
+    /// `nginx -t` without changing anything (Doctor reads it).
+    pub fn nginx_check(&self) -> Result<(), String> {
+        run_capture(&self.nginx_exe(), &self.nginx_args(&["-t"]), &[])
+    }
+
+    /// Stops nginx (if it runs) and starts it again (Doctor's fix).
+    pub fn restart_nginx(&mut self) -> Result<(), String> {
+        self.nginx_check()
+            .map_err(|e| format!("nginx refuses its settings:\n{e}"))?;
+        if self.nginx_running() {
+            self.sup.stop(NGINX).map_err(|e| e.to_string())?;
+        }
+        self.start_nginx()
+    }
+
     pub fn nginx_running(&self) -> bool {
         self.sup
             .status()
@@ -287,7 +302,7 @@ impl Effects for RealEffects {
     }
 
     fn nginx_test(&mut self) -> Result<(), String> {
-        run_capture(&self.nginx_exe(), &self.nginx_args(&["-t"]), &[])
+        self.nginx_check()
     }
 
     fn nginx_reload(&mut self) -> Result<(), String> {
@@ -299,6 +314,9 @@ impl Effects for RealEffects {
 
     fn start_pool(&mut self, version: &str) -> Result<(), String> {
         let dir = self.dirs.php(version);
+        // PHP's errors go to its own php-errors.log (the Logs card).
+        locadev_core::setup::ensure_php_error_log(&self.dirs, version)
+            .map_err(|e| format!("could not set PHP's error log: {e:#}"))?;
         let ports = php::pool_ports(version, WORKERS);
         let busy = locadev_core::ports::check_ports(&ports);
         if !busy.is_empty() {

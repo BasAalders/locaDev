@@ -117,6 +117,7 @@ pub fn share_allowed(kind: SiteKind) -> Result<(), String> {
         SiteKind::Node | SiteKind::WordPress => {
             Err("Share to phone is not available for Node and WordPress sites yet.".into())
         }
+        SiteKind::Proxy => Err("Share to phone is not available for Proxy sites yet.".into()),
         SiteKind::Laravel | SiteKind::Php => Ok(()),
     }
 }
@@ -209,21 +210,35 @@ impl<E: Effects> Sites<E> {
 
     fn write_off(&self, site: &Site) -> Result<(), String> {
         std::fs::create_dir_all(self.dirs.nginx_sites()).map_err(io("create the nginx folder"))?;
+        self.make_log_dir(&site.name)?;
         std::fs::write(
             self.off_page_file(&site.name),
             nginx::render_off_page(&site.name, &site.token),
         )
         .map_err(io("write the off page"))?;
-        std::fs::write(
-            self.starting_page_file(&site.name),
-            nginx::render_starting_page(&site.name),
-        )
-        .map_err(io("write the starting page"))?;
+        self.write_waiting_page(site)?;
         std::fs::write(
             self.vhost_file(&site.name),
             nginx::render_site_off(&self.ctx(site)),
         )
         .map_err(io("write the nginx site file"))
+    }
+
+    /// nginx refuses a site whose log folder is missing (`nginx -t` opens it).
+    fn make_log_dir(&self, name: &str) -> Result<(), String> {
+        std::fs::create_dir_all(self.dirs.site_logs(name))
+            .map_err(io("create the site's log folder"))
+    }
+
+    /// The page nginx shows while the site's port does not answer: Node's
+    /// "starting", a Proxy's "Nothing answers on port N".
+    fn write_waiting_page(&self, site: &Site) -> Result<(), String> {
+        let page = match (site.kind(), site.port) {
+            (SiteKind::Proxy, Some(port)) => nginx::render_noanswer_page(&site.name, port),
+            _ => nginx::render_starting_page(&site.name),
+        };
+        std::fs::write(self.starting_page_file(&site.name), page)
+            .map_err(io("write the starting page"))
     }
 
     fn delete_files(&self, name: &str) {
@@ -325,11 +340,15 @@ impl<E: Effects> Sites<E> {
                 SiteKind::Node => nginx::Serve::Node {
                     port: site.port.unwrap_or(*crate::nodeport::NODE_PORTS.start()),
                 },
+                SiteKind::Proxy => nginx::Serve::Proxy {
+                    port: site.port.unwrap_or(80),
+                },
                 SiteKind::WordPress => nginx::Serve::WordPress,
                 _ => nginx::Serve::Php,
             },
             starting_page: self.starting_page_file(&site.name),
             dumps: site.dumps,
+            logs: self.dirs.site_logs(&site.name),
         }
     }
 
@@ -356,6 +375,72 @@ impl<E: Effects> Sites<E> {
         self.commit(std::slice::from_ref(&site))
             .map_err(SiteError::Other)?;
         Ok(site)
+    }
+
+    /// Adds a Proxy site (New site → Proxy): `https://<name>.bas` passes to
+    /// `127.0.0.1:<port>`. It gets its own empty folder in the data folder
+    /// and is turned on at once: there is nothing to start. `own`: locaDev's
+    /// ports, which it may not point at.
+    pub fn add_proxy(
+        &mut self,
+        name: &str,
+        port: u32,
+        own: &[(u16, String)],
+    ) -> Result<Site, SiteError> {
+        let port = crate::proxy::check_port(port, own)?;
+        let name = unique_name(&self.cfg, name)?;
+        let folder = self.dirs.proxies().join(&name);
+        std::fs::create_dir_all(&folder).map_err(io("create the site's folder"))?;
+        let php = self.cfg.settings.default_php.clone();
+        let prepared = self
+            .prepare(&folder, Some(&name), &[], &php)
+            .and_then(|mut site| {
+                site.kind = Some(SiteKind::Proxy);
+                site.port = Some(port);
+                self.write_off(&site)?;
+                Ok(site)
+            });
+        let site = match prepared {
+            Ok(site) => site,
+            Err(e) => {
+                self.delete_files(&name);
+                let _ = std::fs::remove_dir(&folder);
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.commit(std::slice::from_ref(&site)) {
+            let _ = std::fs::remove_dir(&folder);
+            return Err(SiteError::Other(e));
+        }
+        self.set_on(&name, true).map_err(|e| {
+            SiteError::Other(format!("{name}.bas was added, but did not turn on: {e}"))
+        })?;
+        Ok(site)
+    }
+
+    /// A Proxy site's port (its details page). An on site restarts on it.
+    pub fn set_proxy_port(
+        &mut self,
+        name: &str,
+        port: u32,
+        own: &[(u16, String)],
+    ) -> Result<(), SiteError> {
+        let Some(site) = self.cfg.site(name) else {
+            return Err(SiteError::Other(format!("there is no site called {name}")));
+        };
+        if site.kind() != SiteKind::Proxy {
+            return Err(SiteError::Other(format!("{name}.bas is not a Proxy site.")));
+        }
+        let port = crate::proxy::check_port(port, own)?;
+        if site.port == Some(port) {
+            return Ok(());
+        }
+        self.change_and_restart(name, |s| s.port = Some(port))
+            .map_err(|e| self.not_restarted(name, &format!("now uses port {port}"), e))?;
+        if let Some(site) = self.cfg.site(name) {
+            self.write_waiting_page(site)?;
+        }
+        Ok(())
     }
 
     /// Adds several folders (dropped together) with one hosts change, so one
@@ -504,6 +589,11 @@ impl<E: Effects> Sites<E> {
         let _ = std::fs::remove_file(self.vhost_file(name));
         let _ = self.effects.nginx_reload();
         self.delete_files(&site.name);
+        if site.kind() == SiteKind::Proxy {
+            // Its own folder in the data folder; empty unless the owner put
+            // something there, which then stays.
+            let _ = std::fs::remove_dir(self.dirs.proxies().join(name));
+        }
         // Checked above; if it fails now anyway the kept values stay, and a
         // later site of this name moves them aside, so nothing is lost.
         let _ = envswitch::switch_off(&self.dirs, &site);
@@ -615,6 +705,12 @@ impl<E: Effects> Sites<E> {
         };
         if site.kind() == kind && site.kind.is_some() {
             return Ok(());
+        }
+        // A Proxy has no project folder, and a project has no target port.
+        if site.kind() == SiteKind::Proxy || kind == SiteKind::Proxy {
+            return Err(SiteError::Other(
+                "A Proxy site keeps its type. Remove it and add the site again.".into(),
+            ));
         }
         if envswitch::is_on(&self.dirs, &site) {
             return Err(SiteError::Other(format!(
@@ -775,6 +871,7 @@ impl<E: Effects> Sites<E> {
         };
         let file = self.vhost_file(name);
         let previous = std::fs::read_to_string(&file).ok();
+        self.make_log_dir(name)?;
         let ctx = self.ctx(&site);
         let conf = if on {
             nginx::render_site_on(&ctx)
@@ -1625,6 +1722,105 @@ mod tests {
         assert!(t.sites.begin_share("blog").is_ok());
     }
 
+    fn own() -> Vec<(u16, String)> {
+        vec![(3306, "MariaDB".into())]
+    }
+
+    #[test]
+    fn add_proxy_adds_an_on_site_with_its_port_and_no_php() {
+        let mut t = setup();
+        let site = t.sites.add_proxy("api", 8080, &own()).unwrap();
+        assert_eq!(site.kind, Some(SiteKind::Proxy));
+        assert_eq!(site.port, Some(8080));
+        assert_eq!(site.path, t.sites.dirs.proxies().join("api"));
+        assert!(site.path.is_dir(), "its own empty folder");
+        assert_eq!(saved(&t).sites[0].kind, Some(SiteKind::Proxy));
+        assert!(t.sites.on.contains("api"), "added on");
+        let conf = std::fs::read_to_string(t.sites.vhost_file("api")).unwrap();
+        assert!(conf.contains("proxy_pass http://127.0.0.1:8080;"), "{conf}");
+        let page = std::fs::read_to_string(t.sites.starting_page_file("api")).unwrap();
+        assert!(page.contains("Nothing answers on port 8080"), "{page}");
+        let c = &t.sites.effects.calls;
+        assert!(c.contains(&"hosts".to_string()), "{c:?}");
+        assert!(!c.iter().any(|c| c.starts_with("start ")), "{c:?}");
+        assert!(!c.iter().any(|c| c.starts_with("dev ")), "{c:?}");
+        assert!(share_allowed(SiteKind::Proxy).is_err());
+    }
+
+    #[test]
+    fn add_proxy_refuses_a_bad_port_before_anything_runs() {
+        let mut t = setup();
+        let e = t.sites.add_proxy("api", 3306, &own()).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Port 3306 is locaDev's own (MariaDB). Choose another."
+        );
+        assert!(t.sites.add_proxy("api", 0, &own()).is_err());
+        assert!(t.sites.effects.calls.is_empty());
+        assert!(t.sites.cfg.sites.is_empty());
+    }
+
+    #[test]
+    fn add_proxy_declined_leaves_nothing() {
+        let mut t = setup();
+        t.sites.effects.hosts = Some(HostsSync::Declined);
+        assert!(t.sites.add_proxy("api", 8080, &own()).is_err());
+        assert!(t.sites.cfg.sites.is_empty());
+        assert!(!t.sites.dirs.proxies().join("api").exists());
+        assert!(!t.sites.vhost_file("api").exists());
+    }
+
+    #[test]
+    fn add_proxy_name_clash_is_taken() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let e = t.sites.add_proxy("shop", 8080, &own()).unwrap_err();
+        assert_eq!(e, SiteError::Name(NameError::Taken("shop".into())));
+    }
+
+    #[test]
+    fn set_proxy_port_restarts_an_on_proxy_on_the_new_port() {
+        let mut t = setup();
+        t.sites.add_proxy("api", 8080, &own()).unwrap();
+        t.sites.set_proxy_port("api", 9000, &own()).unwrap();
+        assert_eq!(saved(&t).sites[0].port, Some(9000));
+        assert!(t.sites.on.contains("api"));
+        let conf = std::fs::read_to_string(t.sites.vhost_file("api")).unwrap();
+        assert!(conf.contains("proxy_pass http://127.0.0.1:9000;"), "{conf}");
+        let page = std::fs::read_to_string(t.sites.starting_page_file("api")).unwrap();
+        assert!(page.contains("port 9000"));
+        assert!(t.sites.set_proxy_port("api", 3306, &own()).is_err());
+        assert_eq!(t.sites.cfg.sites[0].port, Some(9000));
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        assert_eq!(
+            t.sites
+                .set_proxy_port("shop", 9000, &own())
+                .unwrap_err()
+                .to_string(),
+            "shop.bas is not a Proxy site."
+        );
+    }
+
+    #[test]
+    fn a_proxy_keeps_its_type_and_others_cannot_become_one() {
+        let mut t = setup();
+        t.sites.add_proxy("api", 8080, &own()).unwrap();
+        assert!(t.sites.set_kind("api", SiteKind::Php).is_err());
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        assert!(t.sites.set_kind("shop", SiteKind::Proxy).is_err());
+        assert_eq!(t.sites.cfg.site("api").unwrap().kind, Some(SiteKind::Proxy));
+        assert_eq!(t.sites.cfg.site("shop").unwrap().kind, Some(SiteKind::Php));
+    }
+
+    #[test]
+    fn removing_a_proxy_removes_its_folder() {
+        let mut t = setup();
+        t.sites.add_proxy("api", 8080, &own()).unwrap();
+        t.sites.remove("api").unwrap();
+        assert!(!t.sites.dirs.proxies().join("api").exists());
+        assert!(!t.sites.vhost_file("api").exists());
+    }
+
     #[test]
     fn add_new_uses_the_chosen_php() {
         let mut t = setup();
@@ -1984,6 +2180,19 @@ mod tests {
             ["cert shop", "nginx -t", "hosts", "reload"]
         );
         assert!(t.sites.on.is_empty());
+    }
+
+    #[test]
+    fn the_sites_log_folder_is_there_before_nginx_checks_it() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let logs = t.sites.dirs.site_logs("shop");
+        assert!(logs.is_dir());
+        std::fs::remove_dir_all(&logs).unwrap();
+        t.sites.set_on("shop", true).unwrap();
+        assert!(logs.is_dir(), "made again before the on vhost is tested");
+        let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
+        assert!(conf.contains("nginx-error.log"), "{conf}");
     }
 
     #[test]

@@ -53,6 +53,10 @@ impl DataDirs {
     pub fn snapshots(&self, site: &str) -> PathBuf {
         self.root.join("snapshots").join(site)
     }
+    /// `proxies\<site>`: a Proxy site's own empty folder (it has no project).
+    pub fn proxies(&self) -> PathBuf {
+        self.root.join("proxies")
+    }
     /// nginx's `-p` prefix: holds `conf\`, `logs\`, `temp\` and `sites\`.
     pub fn nginx_prefix(&self) -> PathBuf {
         self.root.join("nginx")
@@ -71,6 +75,10 @@ impl DataDirs {
     /// `logs\sites\<site>`: each site's process logs.
     pub fn site_logs(&self, site: &str) -> PathBuf {
         self.logs().join("sites").join(site)
+    }
+    /// `logs\php\<version>\php-errors.log`: PHP's `error_log` (M7 feature 8).
+    pub fn php_errors_log(&self, version: &str) -> PathBuf {
+        self.logs().join("php").join(version).join("php-errors.log")
     }
     /// `logs\new-site`: one log per step of the New Laravel site job.
     pub fn new_site_logs(&self) -> PathBuf {

@@ -147,6 +147,8 @@ pub struct SiteDetails {
     pub scheduler: bool,
     /// The Commands tab's last command.
     pub command: Option<crate::sitecmds::CommandView>,
+    /// The Logs card's sources for this site's kind.
+    pub logs: Vec<locadev_core::logs::LogSource>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -596,6 +598,7 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
             port: site.port,
             framework: info.framework.map(|f| f.label().to_string()),
             share_blocked: locadev_core::sites::share_allowed(site.kind()).err(),
+            logs: locadev_core::logs::sources(site.kind()),
             wordpress: crate::wordpress::wp_view(
                 site,
                 state

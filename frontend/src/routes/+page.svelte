@@ -45,6 +45,7 @@
 	import NewNodeDialog from '$lib/sites/NewNodeDialog.svelte';
 	import NewChooser from '$lib/sites/NewChooser.svelte';
 	import NewWpDialog from '$lib/sites/NewWpDialog.svelte';
+	import NewProxyDialog from '$lib/sites/NewProxyDialog.svelte';
 	import SiteRow from '$lib/sites/SiteRow.svelte';
 	import SiteCard from '$lib/sites/SiteCard.svelte';
 	import GitBadge from '$lib/sites/GitBadge.svelte';
@@ -66,6 +67,7 @@
 	let laravelOpen = $state(false);
 	let nodeOpen = $state(false);
 	let wpOpen = $state(false);
+	let proxyOpen = $state(false);
 	/** A New site job, while it runs or waits to be looked at. */
 	let making = $state<NewSiteView | null>(null);
 
@@ -445,11 +447,13 @@
 <NewChooser
 	bind:open={newOpen}
 	onclose={() => (newOpen = false)}
-	onpick={(k) => (k === 'node' ? (nodeOpen = true) : k === 'wordpress' ? (wpOpen = true) : (laravelOpen = true))}
+	onpick={(k) =>
+		k === 'node' ? (nodeOpen = true) : k === 'wordpress' ? (wpOpen = true) : k === 'proxy' ? (proxyOpen = true) : (laravelOpen = true)}
 />
 <NewSiteDialog bind:open={laravelOpen} onclose={() => (laravelOpen = false)} />
 <NewNodeDialog bind:open={nodeOpen} onclose={() => (nodeOpen = false)} />
 <NewWpDialog bind:open={wpOpen} onclose={() => (wpOpen = false)} />
+<NewProxyDialog bind:open={proxyOpen} onclose={() => (proxyOpen = false)} />
 
 <style>
 	.cards {

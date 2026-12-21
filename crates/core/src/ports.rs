@@ -60,6 +60,28 @@ pub fn port_list(
     list
 }
 
+/// Ports added by services built beside this part (M7: Redis, the dump
+/// server). Listed once even when `port_list` names them too.
+pub const LATER_PORTS: [(u16, &str); 2] = [(6379, "Redis"), (9912, "Dump server")];
+
+/// Every port locaDev may listen on: `port_list` plus `LATER_PORTS`.
+/// A Proxy site may not point at one of these.
+pub fn own_ports(
+    installed_php: &[String],
+    control_port: u16,
+    sites: &[crate::config::Site],
+) -> Vec<(u16, String)> {
+    let mut list = port_list(installed_php, control_port, sites);
+    list.extend(LATER_PORTS.iter().map(|(p, w)| (*p, w.to_string())));
+    dedup_ports(list)
+}
+
+/// The first entry for each port, in order.
+pub fn dedup_ports(list: Vec<(u16, String)>) -> Vec<(u16, String)> {
+    let mut seen = std::collections::BTreeSet::new();
+    list.into_iter().filter(|(p, _)| seen.insert(*p)).collect()
+}
+
 /// The supervisor's process name that owns `port`, from `port_list`'s
 /// label (`None` for the control port, served inside the app).
 fn owner(port: u16, what: &str) -> Option<String> {
@@ -158,6 +180,45 @@ mod tests {
         let infos = classify(list, &["site:shop:dev".to_string()], 47801, true, &[3101]);
         let i = infos.iter().find(|i| i.port == 3101).unwrap();
         assert_eq!(i.state, PortState::Ours);
+    }
+
+    #[test]
+    fn own_ports_add_redis_and_dumps_once() {
+        let own = own_ports(&["8.4".to_string()], 47801, &[]);
+        let what = |p: u16| own.iter().filter(|(q, _)| *q == p).count();
+        assert_eq!(what(6379), 1);
+        assert_eq!(what(9912), 1);
+        assert_eq!(what(3306), 1);
+        assert_eq!(what(9840), 1);
+        assert_eq!(what(47801), 1);
+        let mut with_redis = port_list(&[], 47801, &[]);
+        with_redis.push((6379, "Redis".into()));
+        assert_eq!(
+            dedup_ports(with_redis)
+                .iter()
+                .filter(|(p, _)| *p == 6379)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn redis_and_dumps_are_ours_while_their_process_runs() {
+        let list = LATER_PORTS
+            .iter()
+            .map(|(p, w)| (*p, w.to_string()))
+            .collect();
+        let infos = classify(
+            list,
+            &["redis".to_string(), "dumps".to_string()],
+            47801,
+            true,
+            &[6379, 9912],
+        );
+        assert!(
+            infos.iter().all(|i| i.state == PortState::Ours),
+            "{infos:?}"
+        );
     }
 
     #[test]

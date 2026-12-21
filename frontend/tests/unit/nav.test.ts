@@ -13,7 +13,7 @@ describe('nav', () => {
 	});
 	it('the nav follows the spec order; site details count as Sites', async () => {
 		const { NAV } = await import('../../src/lib/nav');
-		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Dumps', 'Appearance', 'Settings']);
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Dumps', 'Appearance', 'Doctor', 'Settings']);
 		expect(pageTitle('/databases')).toBe('Databases');
 		expect(pageTitle('/dashboard')).toBe('Dashboard');
 		expect(isCurrent('/', '/dashboard')).toBe(false);
@@ -39,8 +39,9 @@ describe('sidebar groups', () => {
 			[null, ['Dashboard', 'Sites']],
 			['Tools', ['Databases', 'Mail', 'PHP', 'Dumps']]
 		]);
-		expect(NAV_FOOT.map((i) => i.label)).toEqual(['Appearance', 'Settings']);
+		expect(NAV_FOOT.map((i) => i.label)).toEqual(['Appearance', 'Doctor', 'Settings']);
 		// Every item is still in NAV, in sidebar order, so titles keep working.
-		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Dumps', 'Appearance', 'Settings']);
+		expect(NAV.map((n) => n.label)).toEqual(['Dashboard', 'Sites', 'Databases', 'Mail', 'PHP', 'Dumps', 'Appearance', 'Doctor', 'Settings']);
+		expect(pageTitle('/doctor')).toBe('Doctor');
 	});
 });

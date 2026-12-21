@@ -2,6 +2,7 @@ import Bug from '@lucide/svelte/icons/bug';
 import CodeXml from '@lucide/svelte/icons/code-xml';
 import Database from '@lucide/svelte/icons/database';
 import Gauge from '@lucide/svelte/icons/gauge';
+import Stethoscope from '@lucide/svelte/icons/stethoscope';
 import Globe from '@lucide/svelte/icons/globe';
 import Mail from '@lucide/svelte/icons/mail';
 import Palette from '@lucide/svelte/icons/palette';
@@ -43,6 +44,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
 /** Pinned to the bottom of the sidebar. */
 export const NAV_FOOT: readonly NavItem[] = [
 	{ label: 'Appearance', href: '/appearance', icon: Palette },
+	{ label: 'Doctor', href: '/doctor', icon: Stethoscope },
 	{ label: 'Settings', href: '/settings', icon: Settings }
 ];
 
