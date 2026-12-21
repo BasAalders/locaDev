@@ -167,3 +167,14 @@ M6a is built (plan `docs/superpowers/plans/2026-12-19-m6a-site-types-php-node.md
 - A pre-M6 site whose folder is missing at start keeps no type (acts as PHP) and is detected at a later start, so a drive that is not ready at sign-in doesn't turn a Laravel site into a PHP site.
 - Share to phone is refused for Node and WordPress sites; the Share buttons are disabled with the reason.
 - The Logs tab (laravel.log) shows for Laravel sites only. A Node site keeps a PHP version: its terminal's `php` uses it.
+
+## As built (M6b, 2026-12-21)
+
+M6b is built (plan `docs/superpowers/plans/2026-12-19-m6b-wordpress.md`, rulings in `2026-12-19-m6b-rulings.md`). What the builder settled:
+
+- **WP-CLI 2.12.0** (`wp-cli-2.12.0.phar`), pinned by sha256; the file matched the release's published `.sha512`.
+- **MariaDB's client for WP-CLI**: on Windows WP-CLI cannot run its `which` check, so it calls `mysql` and `mysqldump`. MariaDB's Windows build installs copies under those names beside `mariadb.exe` (MariaDB's `mysql_add_executable.cmake`), so WP-CLI runs with MariaDB's `bin` first on `PATH`. The zip itself could not be opened here; the owner's PC check covers it.
+- **`.sql` only**: `wp db import` hands the file to the client, which does not unpack `.gz`; a `.gz` gets "Choose a .sql file. A .gz file must be unpacked first."
+- The table prefix is read from the options table the `siteurl`/`home` rows go into (a plugin's `wp_xyz_options` table can come first in a dump). A Multisite dump is refused.
+- Backups use local time (`YYYYMMDD-HHMMSS`) in `<data>\backups`.
+- The generated admin password is passed to WP-CLI as one argument and masked in the step log.
