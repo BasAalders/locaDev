@@ -68,6 +68,7 @@ pub fn needs_setup(
         (Part::Composer, "Composer"),
         (Part::Node, "Node"),
         (Part::MariaDb, "MariaDB"),
+        (Part::WpCli, "WP-CLI"),
     ]
     .into_iter()
     .filter(|(p, _)| missing.contains(p) && wanted.contains(p))
@@ -88,6 +89,7 @@ pub fn needs_setup(
 pub enum NewRequest {
     Laravel(NewSiteOptions),
     Node(crate::newnode::NewNodeOptions),
+    WordPress(crate::newwp::NewWpOptions),
 }
 
 impl NewRequest {
@@ -95,6 +97,7 @@ impl NewRequest {
         match self {
             NewRequest::Laravel(o) => &o.name,
             NewRequest::Node(o) => &o.name,
+            NewRequest::WordPress(o) => &o.name,
         }
     }
 
@@ -102,6 +105,7 @@ impl NewRequest {
         match self {
             NewRequest::Laravel(o) => steps(o),
             NewRequest::Node(_) => crate::newnode::steps(),
+            NewRequest::WordPress(_) => crate::newwp::steps(),
         }
     }
 
@@ -111,6 +115,7 @@ impl NewRequest {
         match self {
             NewRequest::Laravel(_) => vec![Part::Composer, Part::Node, Part::MariaDb],
             NewRequest::Node(_) => vec![Part::Node],
+            NewRequest::WordPress(_) => vec![Part::MariaDb, Part::WpCli],
         }
     }
 
@@ -118,6 +123,7 @@ impl NewRequest {
         match self {
             NewRequest::Laravel(_) => SiteKind::Laravel,
             NewRequest::Node(_) => SiteKind::Node,
+            NewRequest::WordPress(_) => SiteKind::WordPress,
         }
     }
 }
@@ -159,6 +165,9 @@ pub enum Step {
     Build,
     Migrate,
     AddSite,
+    Download,
+    Config,
+    Install,
 }
 
 impl Step {
@@ -172,6 +181,9 @@ impl Step {
             Step::Build => "Build",
             Step::Migrate => "Migrate",
             Step::AddSite => "Add site",
+            Step::Download => "Download WordPress",
+            Step::Config => "Config",
+            Step::Install => "Install",
         }
     }
 
@@ -186,6 +198,9 @@ impl Step {
             Step::Build => "build",
             Step::Migrate => "migrate",
             Step::AddSite => "add-site",
+            Step::Download => "download",
+            Step::Config => "config",
+            Step::Install => "install",
         }
     }
 }
@@ -678,6 +693,11 @@ fn do_step(
         Step::AddSite => fx
             .add_site(t, &o.php, SiteKind::Laravel)
             .map_err(|e| fail(fx, step, e)),
+        Step::Download | Step::Config | Step::Install => Err(fail(
+            fx,
+            step,
+            format!("{} is not a Laravel step", step.label()),
+        )),
     }
 }
 

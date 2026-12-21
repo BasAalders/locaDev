@@ -12,6 +12,7 @@ use locadev_core::newnode::NewNodeOptions;
 use locadev_core::newsite::{
     self, Cmd, NewRequest, NewSiteEffects, NewSiteOptions, Step, StepState, Target,
 };
+use locadev_core::newwp::NewWpOptions;
 use locadev_core::paths::DataDirs;
 use locadev_core::services::{DbNeed, Service};
 use locadev_core::setup::exe_name;
@@ -48,6 +49,10 @@ pub struct NewSiteView {
     /// Create may not have made it, and a folder it didn't make is not its own).
     pub folder_exists: bool,
     pub deleting: bool,
+    /// A new WordPress site's admin password: shown once, only when added.
+    pub admin_password: Option<String>,
+    /// A new WordPress site's wp-admin address.
+    pub admin_url: Option<String>,
 }
 
 pub struct Job {
@@ -66,6 +71,9 @@ pub struct Job {
     pub made_folder: bool,
     /// Delete folder is running (outside the job lock).
     pub deleting: bool,
+    /// A new WordPress site's admin password. Never logged or saved; gone
+    /// when the job is dismissed.
+    pub secret: Option<String>,
 }
 
 impl Job {
@@ -91,7 +99,13 @@ impl Job {
             deleted: false,
             made_folder: false,
             deleting: false,
+            secret: None,
         }
+    }
+
+    /// The step that makes the new folder (Create project, Download WordPress).
+    pub fn first_step(&self) -> Step {
+        self.steps.first().map_or(Step::Create, |s| s.id)
     }
 
     pub fn view(&self) -> NewSiteView {
@@ -105,6 +119,9 @@ impl Job {
             deleted: self.deleted,
             folder_exists: self.made_folder && self.target.folder.is_dir(),
             deleting: self.deleting,
+            admin_password: self.secret.clone().filter(|_| self.added),
+            admin_url: (self.request.kind() == SiteKind::WordPress)
+                .then(|| format!("{}/wp-admin/", self.target.url)),
         }
     }
 }
@@ -133,7 +150,7 @@ pub fn finish(job: &mut Job, r: std::thread::Result<Result<(), (Step, RunError)>
             .steps
             .iter()
             .find(|s| s.state == StepState::Running)
-            .map_or(Step::Create, |s| s.id);
+            .map_or(job.first_step(), |s| s.id);
         Err((step, RunError::Failed(newsite::internal_error(p.as_ref()))))
     });
     for s in job.steps.iter_mut() {
@@ -258,6 +275,8 @@ struct RealNewSite {
     cancel: Arc<AtomicBool>,
     base_path: OsString,
     folder: PathBuf,
+    /// The step that makes the folder.
+    first: Step,
     /// MariaDB is held for the job (let go on a panic too).
     held: bool,
 }
@@ -322,7 +341,7 @@ impl NewSiteEffects for RealNewSite {
         // before Create: a folder that is there after create-project is the job's.
         let was_there = self.folder.is_dir();
         let r = run_to_end(&spec, &self.cancel);
-        if step == Step::Create && !was_there && self.folder.is_dir() {
+        if step == self.first && !was_there && self.folder.is_dir() {
             self.mark_made();
         }
         r
@@ -389,6 +408,8 @@ pub struct NewSiteChoices {
     pub projects_dir: String,
     /// The tools a new site needs that Setup has not installed yet.
     pub needs_setup: Option<String>,
+    /// The same for a new WordPress site (MariaDB, WP-CLI).
+    pub needs_setup_wp: Option<String>,
 }
 
 fn needs_setup(
@@ -400,6 +421,13 @@ fn needs_setup(
         &locadev_core::setup::missing_parts(dirs, &cfg.settings.default_php),
         wanted,
     )
+}
+
+/// Closes a finished job (and with it a new WordPress site's password).
+pub fn dismiss(slot: &mut Option<Job>) {
+    if slot.as_ref().is_some_and(|j| !j.running && !j.deleting) {
+        *slot = None;
+    }
 }
 
 /// The Setup parts a new Laravel site runs with.
@@ -452,6 +480,14 @@ pub async fn new_site_options(app: AppHandle) -> Result<NewSiteChoices, String> 
             default_php: cfg.settings.default_php.clone(),
             projects_dir: cfg.settings.projects_dir.display().to_string(),
             needs_setup: needs_setup(&dirs, &cfg, &laravel_parts()),
+            needs_setup_wp: needs_setup(
+                &dirs,
+                &cfg,
+                &[
+                    locadev_core::setup::Part::MariaDb,
+                    locadev_core::setup::Part::WpCli,
+                ],
+            ),
         }
     })
     .await
@@ -473,6 +509,18 @@ pub async fn new_node_check(app: AppHandle, name: String) -> Result<Target, Stri
     blocking(move || check_name(&app, &name)).await?
 }
 
+/// The name check for New WordPress site: the same as New Laravel site's.
+#[tauri::command]
+pub async fn new_wp_check(app: AppHandle, name: String) -> Result<Target, String> {
+    blocking(move || check_name(&app, &name)).await?
+}
+
+#[tauri::command]
+pub async fn create_new_wordpress(app: AppHandle, options: NewWpOptions) -> Result<(), String> {
+    locadev_core::newwp::validate(&options)?;
+    blocking(move || start(&app, NewRequest::WordPress(options))).await?
+}
+
 #[tauri::command]
 pub async fn create_new_node_app(app: AppHandle, options: NewNodeOptions) -> Result<(), String> {
     blocking(move || start(&app, NewRequest::Node(options))).await?
@@ -483,17 +531,22 @@ fn start(app: &AppHandle, request: NewRequest) -> Result<(), String> {
     if let Some(why) = needs_setup(&dirs, &cfg, &request.wanted_parts()) {
         return Err(why);
     }
-    let php = match &request {
-        NewRequest::Laravel(o) => {
-            if !installed_php(&dirs).contains(&o.php) {
-                return Err(format!("PHP {} is not installed.", o.php));
+    let chosen = match &request {
+        NewRequest::Laravel(o) => Some(&o.php),
+        NewRequest::WordPress(o) => Some(&o.php),
+        NewRequest::Node(_) => None,
+    };
+    let php = match chosen {
+        Some(v) => {
+            if !installed_php(&dirs).contains(v) {
+                return Err(format!("PHP {v} is not installed."));
             }
-            // Composer needs the app's php.ini (openssl, zip) in the chosen version too.
-            locadev_core::setup::ensure_php_ini(&dirs, &o.php)
-                .map_err(|e| format!("could not write php.ini for PHP {}: {e:#}", o.php))?;
-            o.php.clone()
+            // Composer and WP-CLI need the app's php.ini (openssl, zip, mysqli) in that version too.
+            locadev_core::setup::ensure_php_ini(&dirs, v)
+                .map_err(|e| format!("could not write php.ini for PHP {v}: {e:#}"))?;
+            v.clone()
         }
-        NewRequest::Node(_) => cfg.settings.default_php.clone(),
+        None => cfg.settings.default_php.clone(),
     };
     let target = check_name(app, request.name())?;
     let state = app.state::<AppState>();
@@ -507,8 +560,12 @@ fn start(app: &AppHandle, request: NewRequest) -> Result<(), String> {
     let logs = dirs.new_site_logs();
     let _ = std::fs::remove_dir_all(&logs);
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot make {}: {e}", logs.display()))?;
-    let job = Job::new(request.clone(), target.clone(), php.clone());
+    let mut job = Job::new(request.clone(), target.clone(), php.clone());
+    let password =
+        matches!(request, NewRequest::WordPress(_)).then(locadev_core::newwp::generate_password);
+    job.secret = password.clone();
     let mut fx = RealNewSite {
+        first: job.first_step(),
         app: app.clone(),
         dirs,
         php: php.clone(),
@@ -529,6 +586,13 @@ fn start(app: &AppHandle, request: NewRequest) -> Result<(), String> {
             NewRequest::Node(o) => {
                 locadev_core::newnode::run(o, &target, &projects_dir, &php, &mut fx)
             }
+            NewRequest::WordPress(o) => locadev_core::newwp::run(
+                o,
+                &target,
+                password.as_deref().unwrap_or_default(),
+                &projects_dir,
+                &mut fx,
+            ),
         }));
         if r.is_err() && fx.held {
             fx.release_mariadb();
@@ -653,10 +717,7 @@ pub async fn new_site_add_anyway(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn new_site_dismiss(app: AppHandle) {
     let state = app.state::<AppState>();
-    let mut slot = state.new_site.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.as_ref().is_some_and(|j| !j.running && !j.deleting) {
-        *slot = None;
-    }
+    dismiss(&mut state.new_site.lock().unwrap_or_else(|p| p.into_inner()));
 }
 
 #[cfg(test)]
@@ -842,6 +903,66 @@ mod tests {
         let mut cancelled = job_in(dir.path());
         finish(&mut cancelled, Ok(Err((Step::Create, RunError::Cancelled))));
         assert_eq!(cancelled.error.as_deref(), Some("Cancelled."));
+    }
+
+    fn wp_job(dir: &Path) -> Job {
+        let mut job = Job::new(
+            NewRequest::WordPress(locadev_core::newwp::NewWpOptions {
+                name: "blog".into(),
+                php: "8.4".into(),
+                title: "Blog".into(),
+                admin_user: "admin".into(),
+                admin_email: "admin@blog.bas".into(),
+            }),
+            Target {
+                name: "blog".into(),
+                url: "https://blog.bas".into(),
+                folder: dir.join("blog"),
+                database: "blog".into(),
+            },
+            "8.4".into(),
+        );
+        job.secret = Some("Abc123Abc123Abc123Ab".into());
+        job
+    }
+
+    #[test]
+    fn admin_password_only_after_added_and_cleared_on_dismiss() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = wp_job(dir.path());
+        let v = job.view();
+        assert_eq!(v.admin_password, None);
+        assert_eq!(v.kind, SiteKind::WordPress);
+        assert_eq!(v.steps[0].id, Step::Download);
+        assert_eq!(v.admin_url.as_deref(), Some("https://blog.bas/wp-admin/"));
+        finish(
+            &mut job,
+            Ok(Err((Step::Install, RunError::Failed("x".into())))),
+        );
+        assert_eq!(job.view().admin_password, None);
+
+        let mut job = wp_job(dir.path());
+        finish(&mut job, Ok(Ok(())));
+        assert_eq!(
+            job.view().admin_password.as_deref(),
+            Some("Abc123Abc123Abc123Ab")
+        );
+        let mut slot = Some(job);
+        dismiss(&mut slot);
+        assert!(slot.is_none(), "dismissed: the password is gone");
+
+        let mut running = Some(wp_job(dir.path()));
+        dismiss(&mut running);
+        assert!(running.is_some(), "a running job stays");
+        assert_eq!(job_in(dir.path()).view().admin_url, None);
+        assert_eq!(job_in(dir.path()).view().admin_password, None);
+    }
+
+    #[test]
+    fn a_wp_job_marks_its_folder_at_download() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(wp_job(dir.path()).first_step(), Step::Download);
+        assert_eq!(job_in(dir.path()).first_step(), Step::Create);
     }
 
     #[test]

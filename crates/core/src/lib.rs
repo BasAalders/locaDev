@@ -19,6 +19,7 @@ pub mod logtail;
 pub mod names;
 pub mod newnode;
 pub mod newsite;
+pub mod newwp;
 pub mod nginx;
 pub mod nodeport;
 pub mod paths;

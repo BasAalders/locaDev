@@ -208,6 +208,8 @@ pub fn run() {
             newsite::create_new_site,
             newsite::new_node_check,
             newsite::create_new_node_app,
+            newsite::new_wp_check,
+            newsite::create_new_wordpress,
             newsite::new_site_status,
             newsite::new_site_output,
             newsite::cancel_new_site,
