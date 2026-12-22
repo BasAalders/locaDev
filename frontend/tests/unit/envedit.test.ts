@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gutter, saveError } from '$lib/sites/envedit';
+import { closeStep, gutter, saveError } from '$lib/sites/envedit';
 
 describe('gutter', () => {
 	it('numbers every line, the empty last one too', () => {
@@ -15,5 +15,14 @@ describe('saveError', () => {
 		expect(saveError({ kind: 'changed' })).toEqual({ changed: true, message: '.env changed outside locaDev. Reload it to see the new version.' });
 		expect(saveError({ kind: 'error', message: 'cannot write .env: denied' })).toEqual({ changed: false, message: 'cannot write .env: denied' });
 		expect(saveError('boom')).toEqual({ changed: false, message: 'boom' });
+	});
+});
+
+describe('closeStep', () => {
+	it('closes at once when nothing changed', () => {
+		expect(closeStep(false)).toBe('close');
+	});
+	it('asks "Discard your changes?" first when there are unsaved edits', () => {
+		expect(closeStep(true)).toBe('ask');
 	});
 });

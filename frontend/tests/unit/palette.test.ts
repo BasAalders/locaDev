@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../../src/lib/appearance/settings';
 import { LOOKS, THEMES, layoutsFor } from '../../src/lib/appearance/registry';
-import { buildEntries, fuzzy, rank, type Entry, type PaletteContext } from '../../src/lib/palette';
+import { buildEntries, canOpenPalette, fuzzy, rank, type Entry, type PaletteContext } from '../../src/lib/palette';
 
 const PAGES = [
 	{ label: 'Dashboard', href: '/dashboard' },
@@ -61,6 +61,18 @@ describe('per-site entries', () => {
 			{ kind: 'site', name: 'shop', do: 'folder' }
 		]);
 		expect(labels(es)).toContain('shop.bas: Turn off');
+	});
+	it('gives a Proxy site no terminal, PhpStorm or folder', () => {
+		const es = buildEntries(ctx({ sites: [{ name: 'app', on: true, kind: 'proxy' }], query: 'app' }));
+		expect(es.map((e) => e.action)).toEqual(
+			expect.not.arrayContaining([
+				{ kind: 'site', name: 'app', do: 'terminal' },
+				{ kind: 'site', name: 'app', do: 'phpstorm' },
+				{ kind: 'site', name: 'app', do: 'folder' }
+			])
+		);
+		expect(labels(es)).toContain('app.bas: Open in browser');
+		expect(es.filter((e) => e.group === 'Sites').length).toBe(3);
 	});
 	it('offers Turn on for a site that is off', () => {
 		const es = buildEntries(ctx({ query: 'b' }));
@@ -167,5 +179,13 @@ describe('rank', () => {
 			expect(idx[idx.length - 1]! - idx[0]! + 1).toBe(idx.length);
 		}
 		expect(r[0]!.label).toBe('Settings');
+	});
+});
+
+describe('canOpenPalette', () => {
+	it('is refused while a dialog is open', () => {
+		const doc = (open: boolean) => ({ querySelector: (q: string) => (q === 'dialog[open]' && open ? {} : null) });
+		expect(canOpenPalette(doc(false))).toBe(true);
+		expect(canOpenPalette(doc(true))).toBe(false);
 	});
 });

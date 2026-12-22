@@ -11,6 +11,7 @@
 	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import CommandPalette from '$lib/ui/CommandPalette.svelte';
+	import { canOpenPalette } from '$lib/palette';
 	import TopBar from '$lib/ui/TopBar.svelte';
 	import { paletteOpen, sidebarCollapsed } from '$lib/stores/ui';
 
@@ -25,7 +26,8 @@
 	function onKeydown(e: KeyboardEvent) {
 		if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
 			e.preventDefault();
-			paletteOpen.update((o) => !o);
+			// Not over a dialog (an unsaved .env, Bring in…): it would hide it.
+			if ($paletteOpen || canOpenPalette(document)) paletteOpen.update((o) => !o);
 		} else if (e.key === 'Escape' && $paletteOpen) {
 			paletteOpen.set(false);
 		}

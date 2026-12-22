@@ -38,7 +38,8 @@ export interface Shown extends Entry {
 }
 
 export interface PaletteContext {
-	sites: readonly { name: string; on: boolean }[];
+	/** `kind` 'proxy': no terminal, PhpStorm or folder (it has no project folder). */
+	sites: readonly { name: string; on: boolean; kind?: string }[];
 	pages: readonly { label: string; href: string }[];
 	settings: Settings;
 	sidebarCollapsed: boolean;
@@ -83,6 +84,11 @@ const SITE_ACTIONS: { do: Exclude<SiteDo, 'details' | 'on' | 'off'>; label: stri
 
 const MOTION_LABEL: Record<Motion, string> = { full: 'Full', subtle: 'Subtle', off: 'Off' };
 
+/** Ctrl+K opens the palette only while no dialog is open. */
+export function canOpenPalette(doc: { querySelector(q: string): unknown }): boolean {
+	return !doc.querySelector('dialog[open]');
+}
+
 export function buildEntries(c: PaletteContext): Entry[] {
 	const out: Entry[] = [];
 	const s = c.settings;
@@ -97,6 +103,7 @@ export function buildEntries(c: PaletteContext): Entry[] {
 		out.push({ id: id('open'), group: 'Sites', label: `${host}: Open in browser`, keywords: 'visit https', action: act('open') });
 		const sw = site.on ? 'off' : 'on';
 		out.push({ id: id(sw), group: 'Sites', label: `${host}: Turn ${sw}`, keywords: site.on ? 'stop disable' : 'start enable serve', action: act(sw) });
+		if (site.kind === 'proxy') continue;
 		for (const a of SITE_ACTIONS)
 			out.push({ id: id(a.do), group: 'Sites', label: `${host}: ${a.label}`, keywords: a.keywords, action: act(a.do) });
 	}

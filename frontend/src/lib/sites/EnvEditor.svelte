@@ -13,7 +13,7 @@
 	import Skeleton from 'family-ui/ui/Skeleton.svelte';
 	import { toast } from 'family-ui/stores/toast';
 	import { envCreate, envOpen, envSave, setSiteOn, type EnvOpen, type SiteDetails } from '$lib/api';
-	import { gutter, saveError } from './envedit';
+	import { closeStep, gutter, saveError } from './envedit';
 	import { errorMessage } from './sites';
 
 	interface Props {
@@ -34,6 +34,7 @@
 	let restarting = $state(false);
 	let creating = $state(false);
 	let gutterEl = $state<HTMLPreElement | null>(null);
+	let asking = $state(false);
 
 	const dirty = $derived(!!file && text !== file.text.replace(/\r\n/g, '\n'));
 	const editable = $derived(site.kind !== 'wordpress');
@@ -49,7 +50,18 @@
 		}
 	}
 
+	function requestClose() {
+		if (closeStep(dirty) === 'ask') asking = true;
+		else open = false;
+	}
+
+	function discard() {
+		asking = false;
+		open = false;
+	}
+
 	async function show() {
+		asking = false;
 		open = true;
 		saved = false;
 		file = null;
@@ -119,7 +131,8 @@
 	<Button variant="ghost" icon={FilePlus} loading={creating} iconOnly={compact} aria-label="Create .env from .env.example" title="Create .env from .env.example" onclick={create}>{compact ? '' : 'Create .env'}</Button>
 {/if}
 
-<Modal bind:open title=".env of {site.name}" class="env-modal" onclose={() => (open = false)}>
+<!-- Unsaved edits: no X, Esc or outside click; Cancel asks first. -->
+<Modal bind:open title=".env of {site.name}" class="env-modal" dismissible={!dirty} onclose={() => (open = false)}>
 	{#if loadError}
 		<Alert tone="danger" title=".env didn't open">{loadError}</Alert>
 	{:else if !file}
@@ -155,8 +168,14 @@
 		{#if saved && site.on}
 			<Button variant="secondary" icon={RotateCw} loading={restarting} onclick={restart}>Restart site</Button>
 		{/if}
-		<Button variant="ghost" onclick={() => (open = false)}>{saved ? 'Close' : 'Cancel'}</Button>
-		<Button variant="primary" icon={Save} loading={saving} disabled={!file || !dirty || !!error?.changed} onclick={save}>Save</Button>
+		{#if asking}
+			<span class="ask" role="alert">Discard your changes?</span>
+			<Button variant="ghost" onclick={() => (asking = false)}>Keep editing</Button>
+			<Button variant="danger" onclick={discard}>Discard</Button>
+		{:else}
+			<Button variant="ghost" onclick={requestClose}>{saved && !dirty ? 'Close' : 'Cancel'}</Button>
+			<Button variant="primary" icon={Save} loading={saving} disabled={!file || !dirty || !!error?.changed} onclick={save}>Save</Button>
+		{/if}
 	{/snippet}
 </Modal>
 
@@ -203,5 +222,10 @@
 	.small {
 		font-size: var(--text-xs);
 		margin: 0;
+	}
+	.ask {
+		margin-right: auto;
+		font-size: var(--text-sm);
+		font-weight: 600;
 	}
 </style>

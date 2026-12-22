@@ -16,3 +16,9 @@ export function saveError(e: unknown): { changed: boolean; message: string } {
 	}
 	return { changed: false, message: errorMessage(e) };
 }
+
+/** What Cancel does: close, or first ask "Discard your changes?" when
+ * there are unsaved edits (Esc and a click outside do nothing then). */
+export function closeStep(dirty: boolean): 'close' | 'ask' {
+	return dirty ? 'ask' : 'close';
+}
