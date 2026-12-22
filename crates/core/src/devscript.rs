@@ -264,6 +264,10 @@ pub fn tool_spec(
     } else {
         run_env(dirs, php, base_path)
     };
+    // Xdebug (when the site's PHP has it on) only slows Composer and WP-CLI.
+    if matches!(program, Program::Composer | Program::Wp) {
+        env.push(("XDEBUG_MODE".into(), "off".into()));
+    }
     env.extend(
         extra_env
             .iter()
@@ -885,6 +889,24 @@ mod tests {
         assert_eq!(env_of(&s, "PHPRC"), Some(phprc.as_str()));
         assert_eq!(env_of(&s, "LARAVEL_INSTALLER_DEFER_HOOKS"), Some("1"));
         assert!(s.graceful.is_none());
+    }
+
+    #[test]
+    fn composer_and_wp_cli_run_without_xdebug() {
+        let d = DataDirs::new("/data".into());
+        for program in [Program::Composer, Program::Wp] {
+            let s = tool_spec(
+                &d,
+                "8.3",
+                program,
+                &[],
+                Path::new("/p"),
+                Path::new("/l/x.log"),
+                &[],
+                OsStr::new(""),
+            );
+            assert_eq!(env_of(&s, "XDEBUG_MODE"), Some("off"), "{program:?}");
+        }
     }
 
     #[test]

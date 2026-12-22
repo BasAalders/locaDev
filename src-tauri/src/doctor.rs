@@ -102,7 +102,11 @@ pub async fn doctor_checks(app: AppHandle) -> Vec<Check> {
         };
         Facts {
             nginx_running: sites.effects.nginx_running(),
-            nginx_test_error: sites.effects.nginx_check().err(),
+            // As starting nginx does: its log folders first, or -t fails.
+            nginx_test_error: sites
+                .make_log_dirs()
+                .and_then(|()| sites.effects.nginx_check())
+                .err(),
             ports: ports::classify(
                 list,
                 &running,
@@ -144,7 +148,13 @@ pub async fn doctor_checks(app: AppHandle) -> Vec<Check> {
 pub async fn doctor_fix(app: AppHandle, fix: FixId) -> Result<(), String> {
     match fix {
         FixId::SetUp => Err("Set up runs on the Setup page.".into()),
-        FixId::RestartWebServer => with_sites(app, |sites| sites.effects.restart_nginx()).await,
+        FixId::RestartWebServer => {
+            with_sites(app, |sites| {
+                sites.make_log_dirs()?;
+                sites.effects.restart_nginx()
+            })
+            .await
+        }
         FixId::WriteHosts => {
             with_sites(app, |sites| match sites.effects.hosts_sync() {
                 HostsSync::Done => Ok(()),

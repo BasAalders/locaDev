@@ -135,7 +135,13 @@ fn take_path(s: &str) -> (String, &str) {
 }
 
 fn on_folder(folder: &Path, rest: &[&str]) -> Vec<OsString> {
-    let mut v: Vec<OsString> = vec!["-C".into(), folder.as_os_str().to_owned()];
+    // No fsmonitor: a repo's own config could make git run a program on every poll.
+    let mut v: Vec<OsString> = vec![
+        "-c".into(),
+        "core.fsmonitor=false".into(),
+        "-C".into(),
+        folder.as_os_str().to_owned(),
+    ];
     v.extend(rest.iter().map(OsString::from));
     v
 }
@@ -250,12 +256,16 @@ mod tests {
                 .map(|a| a.into_string().unwrap())
                 .collect::<Vec<_>>()
         };
+        // A repo's own config could name an fsmonitor program: git would
+        // run it on every status poll. Turned off on the command line.
+        let pre = ["-c", "core.fsmonitor=false", "-C", "/sites/shop"];
+        let with = |rest: &[&'static str]| -> Vec<&'static str> { [&pre[..], rest].concat() };
         assert_eq!(
             s(status_args(f)),
-            ["-C", "/sites/shop", "status", "--porcelain=v1", "--branch"]
+            with(&["status", "--porcelain=v1", "--branch"])
         );
-        assert_eq!(s(pull_args(f)), ["-C", "/sites/shop", "pull", "--ff-only"]);
-        assert_eq!(s(fetch_args(f)), ["-C", "/sites/shop", "fetch"]);
+        assert_eq!(s(pull_args(f)), with(&["pull", "--ff-only"]));
+        assert_eq!(s(fetch_args(f)), with(&["fetch"]));
     }
 
     #[test]

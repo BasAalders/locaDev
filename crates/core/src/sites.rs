@@ -224,6 +224,15 @@ impl<E: Effects> Sites<E> {
         .map_err(io("write the nginx site file"))
     }
 
+    /// Every site's log folder, for Doctor's `nginx -t` (nginx opens them,
+    /// and refuses its settings when one is missing).
+    pub fn make_log_dirs(&self) -> Result<(), String> {
+        self.cfg
+            .sites
+            .iter()
+            .try_for_each(|s| self.make_log_dir(&s.name))
+    }
+
     /// nginx refuses a site whose log folder is missing (`nginx -t` opens it).
     fn make_log_dir(&self, name: &str) -> Result<(), String> {
         std::fs::create_dir_all(self.dirs.site_logs(name))
@@ -2212,6 +2221,16 @@ mod tests {
         assert!(logs.is_dir(), "made again before the on vhost is tested");
         let conf = std::fs::read_to_string(t.sites.vhost_file("shop")).unwrap();
         assert!(conf.contains("nginx-error.log"), "{conf}");
+    }
+
+    #[test]
+    fn doctors_nginx_check_makes_the_log_folders_first() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let logs = t.sites.dirs.site_logs("shop");
+        std::fs::remove_dir_all(&logs).unwrap();
+        t.sites.make_log_dirs().unwrap();
+        assert!(logs.is_dir());
     }
 
     #[test]

@@ -45,11 +45,32 @@ pub fn log_path(dirs: &DataDirs, site: &Site, id: &str) -> Result<PathBuf, Strin
         return Err(format!("{} has no log called {id}", site.name));
     }
     Ok(match id {
-        "laravel" => site.path.join("storage").join("logs").join("laravel.log"),
+        "laravel" => laravel_log(&site.path.join("storage").join("logs")),
         "nginx-error" => dirs.site_logs(&site.name).join("nginx-error.log"),
         "nginx-access" => dirs.site_logs(&site.name).join("nginx-access.log"),
         _ => dirs.php_errors_log(&site.php),
     })
+}
+
+/// The newest `laravel*.log` in `storage/logs` (`LOG_CHANNEL=daily` writes
+/// `laravel-YYYY-MM-DD.log`); `laravel.log` when there is none.
+fn laravel_log(dir: &std::path::Path) -> PathBuf {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("laravel") && n.ends_with(".log")
+        })
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, e.file_name(), e.path()))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, _, p)| p)
+        .unwrap_or_else(|| dir.join("laravel.log"))
 }
 
 /// Clear: empties the file. A file that is not there stays not there.
@@ -116,6 +137,45 @@ mod tests {
             d.site_logs("shop").join("nginx-access.log")
         );
         assert_eq!(log_path(&d, &s, "php").unwrap(), d.php_errors_log("8.4"));
+    }
+
+    #[test]
+    fn laravel_log_is_the_newest_daily_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = DataDirs::new("/data".into());
+        let mut s = site(SiteKind::Laravel);
+        s.path = dir.path().to_path_buf();
+        let logs = dir.path().join("storage").join("logs");
+        // No logs yet: laravel.log.
+        assert_eq!(
+            log_path(&d, &s, "laravel").unwrap(),
+            logs.join("laravel.log")
+        );
+        std::fs::create_dir_all(&logs).unwrap();
+        let at = |name: &str, secs: u64| {
+            let f = logs.join(name);
+            std::fs::write(&f, "x").unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        at("laravel-2026-12-20.log", 1_000);
+        at("laravel-2026-12-21.log", 2_000);
+        at("worker.log", 3_000);
+        at("laravel-old.log.gz", 4_000);
+        assert_eq!(
+            log_path(&d, &s, "laravel").unwrap(),
+            logs.join("laravel-2026-12-21.log")
+        );
+        at("laravel.log", 5_000);
+        assert_eq!(
+            log_path(&d, &s, "laravel").unwrap(),
+            logs.join("laravel.log")
+        );
     }
 
     #[test]
