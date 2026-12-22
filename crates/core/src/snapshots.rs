@@ -77,7 +77,14 @@ pub fn stamp(secs: u64) -> String {
     )
 }
 
+/// `<db>-<stamp>[-<label>].sql`. The database name comes from the site's
+/// `.env` or `wp-config.php`, so it is cleaned like a label for the file
+/// name (`db` when nothing is left); MariaDB still gets the real name.
 pub fn file_name(db: &str, stamp: &str, label: &str) -> String {
+    let db = match clean_label(db) {
+        d if d.is_empty() => "db".to_string(),
+        d => d,
+    };
     match clean_label(label) {
         l if l.is_empty() => format!("{db}-{stamp}.sql"),
         l => format!("{db}-{stamp}-{l}.sql"),
@@ -100,7 +107,8 @@ fn stamp_at(stem: &str) -> Option<usize> {
 
 /// A snapshot from its file name; `None` for any other file.
 pub fn parse(file: &str, size: u64) -> Option<Snapshot> {
-    if file.contains(['/', '\\']) {
+    // `:` too: on Windows `C:x` is a drive, and `dir.join` would leave the folder.
+    if file.contains(['/', '\\', ':']) {
         return None;
     }
     let stem = file.strip_suffix(".sql")?;
@@ -136,22 +144,26 @@ pub fn list(dir: &Path) -> Vec<Snapshot> {
 }
 
 /// What Restore does, in order: the automatic snapshot comes first, so a
-/// restore can always be undone.
-pub fn restore_plan(file: &Path) -> Vec<RestoreStep> {
-    vec![
-        RestoreStep::AutoSnapshot,
-        RestoreStep::Recreate,
-        RestoreStep::Load(file.to_path_buf()),
-    ]
+/// restore can always be undone. A database that doesn't exist yet has
+/// nothing to snapshot.
+pub fn restore_plan(file: &Path, db_exists: bool) -> Vec<RestoreStep> {
+    let mut out = Vec::new();
+    if db_exists {
+        out.push(RestoreStep::AutoSnapshot);
+    }
+    out.extend([RestoreStep::Recreate, RestoreStep::Load(file.to_path_buf())]);
+    out
 }
 
 /// Runs the restore's steps in order with `step`; the first failure stops
-/// it, with a sentence saying what state the database is in.
+/// it, with a sentence saying what state the database is in. `Ok` holds a
+/// note when the automatic snapshot was skipped.
 pub fn restore_with(
     file: &Path,
+    db_exists: bool,
     mut step: impl FnMut(&RestoreStep) -> Result<(), String>,
-) -> Result<(), String> {
-    for s in restore_plan(file) {
+) -> Result<Option<String>, String> {
+    for s in restore_plan(file, db_exists) {
         if let Err(e) = step(&s) {
             return Err(match s {
                 RestoreStep::AutoSnapshot => {
@@ -163,7 +175,9 @@ pub fn restore_with(
             });
         }
     }
-    Ok(())
+    Ok((!db_exists).then(|| {
+        "The database did not exist yet, so there was nothing to snapshot first.".to_string()
+    }))
 }
 
 /// locaDev's own MariaDB: `root`, no password, on 127.0.0.1:3306.
@@ -183,6 +197,20 @@ pub fn dump_args(db: &str, out: &Path) -> Vec<OsString> {
     v.push("--".into());
     v.push(db.into());
     v
+}
+
+/// The `mariadb` client that prints the database names, one per line.
+pub fn list_databases_args() -> Vec<OsString> {
+    let mut v = client_args();
+    v.extend(["-N", "-B", "-e", "SHOW DATABASES"].map(OsString::from));
+    v
+}
+
+/// Whether `SHOW DATABASES` output names `db`. Case is ignored: MariaDB on
+/// Windows keeps names in lower case.
+pub fn has_database(out: &str, db: &str) -> bool {
+    out.lines()
+        .any(|l| l.trim_end_matches('\r').eq_ignore_ascii_case(db))
 }
 
 /// The `mariadb` client that reads a dump from stdin into `db`.
@@ -212,13 +240,13 @@ pub fn recreate_sql(db: &str) -> Result<String, String> {
     ))
 }
 
-/// The path of one of the site's snapshots, by its file name only.
+/// The path of one of the site's snapshots: only a name [`list`] gives for
+/// that folder, exactly.
 pub fn find(dir: &Path, file: &str) -> Result<PathBuf, String> {
-    let path = dir.join(file);
-    if parse(file, 0).is_none() || !path.is_file() {
+    if parse(file, 0).is_none() || !list(dir).iter().any(|s| s.file == file) {
         return Err(format!("There is no snapshot called {file}."));
     }
-    Ok(path)
+    Ok(dir.join(file))
 }
 
 #[cfg(test)]
@@ -311,7 +339,7 @@ mod tests {
     fn restore_takes_an_automatic_snapshot_first() {
         let f = PathBuf::from("/data/snapshots/shop/shop-20261221-130509.sql");
         assert_eq!(
-            restore_plan(&f),
+            restore_plan(&f, true),
             [
                 RestoreStep::AutoSnapshot,
                 RestoreStep::Recreate,
@@ -324,7 +352,7 @@ mod tests {
     fn a_failed_automatic_snapshot_stops_the_restore_before_anything_changes() {
         let f = PathBuf::from("/s/shop-20261221-130509.sql");
         let mut done = Vec::new();
-        let e = restore_with(&f, |s| {
+        let e = restore_with(&f, true, |s| {
             done.push(s.clone());
             Err("disk full".to_string())
         })
@@ -340,7 +368,7 @@ mod tests {
     fn a_failed_load_says_where_the_old_data_is() {
         let f = PathBuf::from("/s/shop-20261221-130509.sql");
         let mut done = Vec::new();
-        let e = restore_with(&f, |s| {
+        let e = restore_with(&f, true, |s| {
             done.push(s.clone());
             match s {
                 RestoreStep::Load(_) => Err("syntax error".to_string()),
@@ -351,7 +379,7 @@ mod tests {
         assert_eq!(done.len(), 3);
         assert!(e.starts_with("The restore failed: syntax error."), "{e}");
         assert!(e.contains("before-restore"), "{e}");
-        assert!(restore_with(&f, |_| Ok(())).is_ok());
+        assert!(restore_with(&f, true, |_| Ok(())).is_ok());
     }
 
     #[test]
@@ -422,5 +450,82 @@ mod tests {
         ] {
             assert!(find(dir.path(), bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn find_takes_only_a_name_the_list_has() {
+        let dir = tempfile::tempdir().unwrap();
+        // On Windows `C:` in a name makes `dir.join` leave the folder.
+        assert_eq!(parse("C:shop-20261221-130509.sql", 0), None);
+        std::fs::write(dir.path().join("shop-20261221-130509.sql"), "").unwrap();
+        std::fs::write(dir.path().join("C:shop-20261221-130509.sql"), "").unwrap();
+        std::fs::create_dir(dir.path().join("dir-20261221-130509.sql")).unwrap();
+        for bad in [
+            "C:shop-20261221-130509.sql",
+            "dir-20261221-130509.sql",
+            "SHOP-20261221-130509.sql",
+        ] {
+            assert!(find(dir.path(), bad).is_err(), "{bad}");
+        }
+        assert!(find(dir.path(), "shop-20261221-130509.sql").is_ok());
+    }
+
+    #[test]
+    fn the_database_name_is_cleaned_for_the_file_name_only() {
+        let name = file_name("../we:ird\\db", "20261221-130509", "");
+        assert!(!name.contains(['/', '\\', ':']), "{name}");
+        assert_eq!(name, "we-ird-db-20261221-130509.sql");
+        assert!(parse(&name, 0).is_some());
+        assert_eq!(
+            file_name("..", "20261221-130509", "x"),
+            "db-20261221-130509-x.sql"
+        );
+        // MariaDB gets the real name.
+        assert_eq!(load_args("../we:ird").last().unwrap(), "../we:ird");
+    }
+
+    #[test]
+    fn restore_without_a_database_skips_the_automatic_snapshot() {
+        let f = PathBuf::from("/s/shop-20261221-130509.sql");
+        let mut done = Vec::new();
+        let note = restore_with(&f, false, |s| {
+            done.push(s.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(done, [RestoreStep::Recreate, RestoreStep::Load(f.clone())]);
+        assert_eq!(
+            note.as_deref(),
+            Some("The database did not exist yet, so there was nothing to snapshot first.")
+        );
+        assert_eq!(restore_with(&f, true, |_| Ok(())), Ok(None));
+    }
+
+    #[test]
+    fn the_database_list_is_read_from_show_databases() {
+        let out = "information_schema\nmysql\nshop\n";
+        assert!(has_database(out, "shop"));
+        assert!(
+            has_database(out, "Shop"),
+            "Windows keeps names in lower case"
+        );
+        assert!(!has_database(out, "blog"));
+        let s: Vec<_> = list_databases_args()
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            s,
+            [
+                "-u",
+                "root",
+                "--host=127.0.0.1",
+                "--port=3306",
+                "-N",
+                "-B",
+                "-e",
+                "SHOW DATABASES"
+            ]
+        );
     }
 }

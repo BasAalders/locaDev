@@ -69,8 +69,8 @@
 		restoring = null;
 		working = 'restore';
 		try {
-			await snapshotRestore(name, s.file);
-			toast('ok', `${s.db} is back to ${when(s)}`, 'The data before it is in the "Before restore" snapshot.');
+			const note = await snapshotRestore(name, s.file);
+			toast('ok', `${v?.db ?? s.db} is back to ${when(s)}`, note ?? 'The data before it is in the "Before restore" snapshot.');
 		} catch (err) {
 			toast('bad', 'The restore did not finish', errorMessage(err));
 		}

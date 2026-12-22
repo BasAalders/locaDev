@@ -9,8 +9,8 @@ use locadev_core::services::Service;
 use locadev_core::setup::exe_name;
 use locadev_core::sites::Holder;
 use locadev_core::snapshots::{
-    AUTO_LABEL, RestoreStep, Snapshot, dump_args, file_name, find, list, load_args, recreate_sql,
-    restore_with, stamp,
+    AUTO_LABEL, RestoreStep, Snapshot, dump_args, file_name, find, has_database, list,
+    list_databases_args, load_args, recreate_sql, restore_with, stamp,
 };
 use locadev_core::spawn::quiet;
 use serde::Serialize;
@@ -67,9 +67,14 @@ fn mariadb_exe(dirs: &DataDirs, name: &str) -> PathBuf {
 
 /// Runs a MariaDB client to the end, with `stdin` fed from a file or text.
 fn run(exe: &Path, args: &[OsString], stdin: Input) -> Result<(), String> {
+    run_output(exe, args, stdin).map(|_| ())
+}
+
+/// [`run`], and what the client printed.
+fn run_output(exe: &Path, args: &[OsString], stdin: Input) -> Result<String, String> {
     let mut cmd = Command::new(exe);
     cmd.args(args)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(match &stdin {
             Input::None => Stdio::null(),
@@ -92,7 +97,7 @@ fn run(exe: &Path, args: &[OsString], stdin: Input) -> Result<(), String> {
         .wait_with_output()
         .map_err(|e| format!("cannot talk to MariaDB: {e}"))?;
     if out.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if err.is_empty() {
@@ -203,14 +208,23 @@ pub async fn snapshot_take(app: AppHandle, name: String, label: String) -> Resul
     .await
 }
 
-/// Takes a "before-restore" snapshot, then drops and re-creates the
-/// database and loads `file` into it.
+/// Takes a "before-restore" snapshot (when the database exists), then drops
+/// and re-creates the database and loads `file` into it. `Some`: a note
+/// that the snapshot was skipped.
 #[tauri::command]
-pub async fn snapshot_restore(app: AppHandle, name: String, file: String) -> Result<(), String> {
+pub async fn snapshot_restore(
+    app: AppHandle,
+    name: String,
+    file: String,
+) -> Result<Option<String>, String> {
     job(app, name, move |dirs, db, dir| {
         let path = find(&dir, &file)?;
         let client = mariadb_exe(&dirs, "mariadb");
-        restore_with(&path, |step| match step {
+        // When the list can't be read, try the snapshot as before.
+        let exists = run_output(&client, &list_databases_args(), Input::None)
+            .map(|out| has_database(&out, &db))
+            .unwrap_or(true);
+        restore_with(&path, exists, |step| match step {
             RestoreStep::AutoSnapshot => dump(&dirs, &dir, &db, AUTO_LABEL).map(|_| ()),
             RestoreStep::Recreate => run(
                 &client,
