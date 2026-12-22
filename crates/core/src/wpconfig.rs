@@ -234,6 +234,7 @@ pub fn db(c: &WpConfig) -> Option<WpDb> {
         database,
         user: get("DB_USER").unwrap_or_else(|| "root".into()),
         password: get("DB_PASSWORD").unwrap_or_default(),
+        from_wp_config: true,
     }))
 }
 
@@ -322,6 +323,7 @@ $table_prefix = 'wp_';
             database: "blog".into(),
             user: "wp".into(),
             password: "pw".into(),
+            from_wp_config: true,
         };
         for host in ["localhost", "127.0.0.1", "localhost:3306", "127.0.0.1:3306"] {
             let c = cfg(&[

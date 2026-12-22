@@ -40,12 +40,15 @@ impl Service {
     }
 }
 
-/// The database a site's `.env` names, made on the local MariaDB if missing.
+/// The database a site's `.env` (or `wp-config.php`) names, made on the
+/// local MariaDB if missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbNeed {
     pub database: String,
     pub user: String,
     pub password: String,
+    /// Read from a WordPress `wp-config.php`, not a `.env`: errors name it.
+    pub from_wp_config: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,6 +81,7 @@ pub fn needs(env: &BTreeMap<String, String>) -> Needs {
                 user: get("DB_USERNAME").unwrap_or("root").to_string(),
                 // A password may be spaces on purpose: keep it as written.
                 password: env.get("DB_PASSWORD").cloned().unwrap_or_default(),
+                from_wp_config: false,
             });
         }
     }
@@ -301,10 +305,18 @@ fn string(s: &str) -> String {
 /// Never drops or changes what exists.
 pub fn ensure_db_sql(n: &DbNeed) -> Result<String, String> {
     if n.database.trim().is_empty() {
-        return Err("DB_DATABASE is empty in .env".into());
+        return Err(if n.from_wp_config {
+            "wp-config.php does not name a database (DB_NAME).".into()
+        } else {
+            "DB_DATABASE is empty in .env".into()
+        });
     }
     if n.user.trim().is_empty() {
-        return Err("DB_USERNAME is empty in .env".into());
+        return Err(if n.from_wp_config {
+            "wp-config.php does not name a database user (DB_USER).".into()
+        } else {
+            "DB_USERNAME is empty in .env".into()
+        });
     }
     let db = ident(&n.database);
     let mut sql = format!(
@@ -393,6 +405,7 @@ mod tests {
             database: "we`ird".into(),
             user: "o'brien".into(),
             password: "p\\'x".into(),
+            from_wp_config: false,
         })
         .unwrap();
         assert!(sql.contains("`we``ird`"), "{sql}");
@@ -405,6 +418,7 @@ mod tests {
             database: "shop".into(),
             user: "root".into(),
             password: "".into(),
+            from_wp_config: false,
         })
         .unwrap();
         assert_eq!(root.matches(';').count(), 1, "{root}");
@@ -413,9 +427,36 @@ mod tests {
             ensure_db_sql(&DbNeed {
                 database: "".into(),
                 user: "root".into(),
-                password: "".into()
+                password: "".into(),
+                from_wp_config: false,
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn ensure_db_sql_names_wp_config_for_wordpress() {
+        let wp = |database: &str, user: &str| DbNeed {
+            database: database.into(),
+            user: user.into(),
+            password: "".into(),
+            from_wp_config: true,
+        };
+        assert_eq!(
+            ensure_db_sql(&wp("", "root")),
+            Err("wp-config.php does not name a database (DB_NAME).".into())
+        );
+        assert_eq!(
+            ensure_db_sql(&wp("blog", " ")),
+            Err("wp-config.php does not name a database user (DB_USER).".into())
+        );
+        let laravel = DbNeed {
+            from_wp_config: false,
+            ..wp("", "root")
+        };
+        assert_eq!(
+            ensure_db_sql(&laravel),
+            Err("DB_DATABASE is empty in .env".into())
         );
     }
 
@@ -435,7 +476,8 @@ mod tests {
             Some(DbNeed {
                 database: "laravel".into(),
                 user: "root".into(),
-                password: "".into()
+                password: "".into(),
+                from_wp_config: false,
             })
         );
         let n = needs(&env(&[
@@ -452,7 +494,8 @@ mod tests {
             Some(DbNeed {
                 database: "shop".into(),
                 user: "sail".into(),
-                password: "password".into()
+                password: "password".into(),
+                from_wp_config: false,
             })
         );
         assert!(n.notes.is_empty());
@@ -616,7 +659,7 @@ mod tests {
     fn the_dump_server_listens_on_127_only() {
         let php = crate::dumps::SERVER_PHP;
         assert!(
-            php.contains("new DumpServer('tcp://127.0.0.1:9912')"),
+            php.contains("stream_socket_server('tcp://127.0.0.1:9912'"),
             "{php}"
         );
         assert!(!php.contains("0.0.0.0"));

@@ -24,6 +24,8 @@
 	let confirmFix = $state(false);
 	let busy = $state<'fix' | 'restore' | null>(null);
 
+	// A failed Fix address offers only its wp-config.php copy back.
+	const configOnly = $derived(!!wp.restore && !wp.restore.sql);
 	const failedLabel = $derived(
 		wp.restore ? (importStepLabels(true).find((s) => s.id === wp.restore!.failed_step)?.label ?? wp.restore.failed_step) : ''
 	);
@@ -78,8 +80,8 @@
 		{/if}
 
 		{#if wp.restore}
-			<Alert tone="danger" title="Bring in stopped at {failedLabel}">
-				<p>The database was changed. You can put the old one back{wp.restore.config ? ', with the old wp-config.php' : ''}.</p>
+			<Alert tone="danger" title={wp.restore.failed_step === 'fix-address' ? 'Fix address stopped' : `Bring in stopped at ${failedLabel}`}>
+				<p>{wp.restore.message}</p>
 				{#snippet action()}
 					<div class="row">
 						<Button size="sm" variant="ghost" disabled={!!busy} onclick={() => wpRestoreDismiss(site.name).then(onchange)}>Dismiss</Button>
@@ -88,8 +90,11 @@
 							variant="danger"
 							loading={busy === 'restore'}
 							disabled={!!busy}
-							onclick={() => act('restore', () => wpRestore(site.name), 'The old database is back', "The old database wasn't put back")}
-							>Put the old database back</Button
+							onclick={() =>
+								configOnly
+									? act('restore', () => wpRestore(site.name), 'The old wp-config.php is back', "The old wp-config.php wasn't put back")
+									: act('restore', () => wpRestore(site.name), 'The old database is back', "The old database wasn't put back")}
+							>{configOnly ? 'Put the old wp-config.php back' : 'Put the old database back'}</Button
 						>
 					</div>
 				{/snippet}

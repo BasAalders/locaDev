@@ -25,12 +25,17 @@ use tauri::{AppHandle, Emitter, Manager};
 /// The last failed Bring in per site, while it can be put back (not on disk).
 pub type Restores = Mutex<BTreeMap<String, RestoreView>>;
 
-/// The last Bring in that failed after Load: what can be put back.
+/// The last Bring in that failed after Load, or a Fix address that failed
+/// after the backup copy: what can be put back.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct RestoreView {
-    pub sql: String,
+    /// The database backup; `None` when only `wp-config.php` goes back.
+    pub sql: Option<String>,
     pub config: Option<String>,
+    /// An import step's id, or `fix-address`.
     pub failed_step: String,
+    /// What happened, in a plain sentence or two.
+    pub message: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -125,10 +130,21 @@ pub fn bring_in(
         })();
         if let Err(message) = result {
             on(step, StepState::Failed);
+            let with_config = if config_copied {
+                ", with the old wp-config.php"
+            } else {
+                ""
+            };
+            let note = if step == ImportStep::Flush {
+                "The data is already in: only clearing the caches failed. You can keep it, or put the old database back.".to_string()
+            } else {
+                format!("The database was changed. You can put the old one back{with_config}.")
+            };
             let restore = loading.then(|| RestoreView {
-                sql: path_text(b.sql_backup),
+                sql: Some(path_text(b.sql_backup)),
                 config: config_copied.then(|| path_text(b.config_backup)),
                 failed_step: step.id().into(),
+                message: note,
             });
             return Err(Failure { message, restore });
         }
@@ -151,27 +167,45 @@ pub fn restore(r: &mut impl WpRunner, folder: &Path, v: &RestoreView) -> Result<
         env: Vec::new(),
         log_args: None,
     };
-    for c in [wp(&["db", "reset", "--yes"]), wp(&["db", "import", &v.sql])] {
+    let Some(sql) = &v.sql else {
+        return Ok(());
+    };
+    for c in [wp(&["db", "reset", "--yes"]), wp(&["db", "import", sql])] {
         r.run(&c).map_err(message)?;
     }
     Ok(())
 }
 
 /// The address fixes without an import, after a backup copy of `wp-config.php`.
+/// A failure after the copy offers that copy back.
 pub fn fix_address(
     r: &mut impl WpRunner,
     folder: &Path,
     cfg: &WpConfig,
     site: &str,
     backup: &Path,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
+    let plain = |message: String| Failure {
+        message,
+        restore: None,
+    };
     let cmds = wpimport::fix_cmds(cfg, site, folder);
     if cmds.is_empty() {
-        return Err(format!("wp-config.php already uses https://{site}.bas."));
+        return Err(plain(format!(
+            "wp-config.php already uses https://{site}.bas."
+        )));
     }
     r.copy(&folder.join("wp-config.php"), backup)
-        .map_err(|e| format!("could not copy wp-config.php to the backups: {e}"))?;
-    cmds.iter().try_for_each(|c| r.run(c)).map_err(message)
+        .map_err(|e| plain(format!("could not copy wp-config.php to the backups: {e}")))?;
+    cmds.iter().try_for_each(|c| r.run(c)).map_err(|e| Failure {
+        message: message(e),
+        restore: Some(RestoreView {
+            sql: None,
+            config: Some(path_text(backup)),
+            failed_step: "fix-address".into(),
+            message: "wp-config.php may be partly changed. You can put the old one back.".into(),
+        }),
+    })
 }
 
 /// Takes the gate for an import, or says what holds it.
@@ -348,7 +382,10 @@ fn preview(app: &AppHandle, name: &str, file: &Path) -> Result<ImportPreview, St
         _ => String::new(),
     };
     Ok(ImportPreview {
-        old: scan.home.or(scan.siteurl),
+        old: scan
+            .home
+            .or(scan.siteurl)
+            .map(|o| wpimport::normalize_old(&o)),
         new: format!("https://{}.bas", site.name),
         database,
         address_fixes: wpconfig::address_fixes(&cfg, &site.name),
@@ -390,7 +427,7 @@ pub async fn wp_bring_in(
         let file = PathBuf::from(file);
         // The same checks as the preview, again: the file or wp-config.php may have changed.
         preview(&app, &name, &file)?;
-        let old = old.trim().to_string();
+        let old = wpimport::normalize_old(&old);
         wpimport::check_old(&old)?;
         let (dirs, site, cfg) = wp_site(&app, &name)?;
         let fixes = wpconfig::address_fixes(&cfg, &site.name);
@@ -458,14 +495,16 @@ pub async fn wp_restore(app: AppHandle, name: String) -> Result<(), String> {
                 .copy(Path::new(c), &site.path.join("wp-config.php"))
                 .map_err(|e| format!("could not put wp-config.php back: {e}"))?;
         }
-        // Hold with the restored wp-config.php's database.
-        let cfg = wpconfig::read(&site.path).ok_or("This site has no wp-config.php.")?;
-        let _hold = hold_mariadb(&app, &cfg)?;
-        let db_only = RestoreView {
-            config: None,
-            ..view
-        };
-        restore(&mut runner, &site.path, &db_only)?;
+        if view.sql.is_some() {
+            // Hold with the restored wp-config.php's database.
+            let cfg = wpconfig::read(&site.path).ok_or("This site has no wp-config.php.")?;
+            let _hold = hold_mariadb(&app, &cfg)?;
+            let db_only = RestoreView {
+                config: None,
+                ..view
+            };
+            restore(&mut runner, &site.path, &db_only)?;
+        }
         state
             .wp_restores
             .lock()
@@ -505,14 +544,27 @@ pub async fn wp_fix_address(app: AppHandle, name: String) -> Result<(), String> 
         let (dirs, site, cfg) = wp_site(&app, &name)?;
         let backups = dirs.backups();
         let (_, config) = wpimport::backup_names(&site.name, &now_stamp());
+        std::fs::create_dir_all(&backups)
+            .map_err(|e| format!("cannot make {}: {e}", backups.display()))?;
         let mut runner = RealWp::new(&dirs, &site);
-        fix_address(
+        let r = fix_address(
             &mut runner,
             &site.path,
             &cfg,
             &site.name,
             &backups.join(config),
-        )
+        );
+        let mut restores = state.wp_restores.lock().unwrap_or_else(|p| p.into_inner());
+        match r {
+            Ok(()) => Ok(()),
+            Err(f) => {
+                runner.note(&format!("locaDev: {}", f.message));
+                if let Some(v) = f.restore {
+                    restores.insert(site.name.clone(), v);
+                }
+                Err(f.message)
+            }
+        }
     })
     .await?
 }
@@ -652,9 +704,10 @@ mod tests {
         assert_eq!(
             f.restore,
             Some(RestoreView {
-                sql: "/data/backups/blog-1.sql".into(),
+                sql: Some("/data/backups/blog-1.sql".into()),
                 config: Some("/data/backups/blog-wp-config-1.php".into()),
                 failed_step: "change-address".into(),
+                message: "The database was changed. You can put the old one back, with the old wp-config.php.".into(),
             })
         );
         assert!(states.contains(&"change-address Failed".to_string()));
@@ -692,9 +745,10 @@ mod tests {
     fn restore_imports_the_backup_and_copies_the_config_back() {
         let mut fx = FakeWp::default();
         let v = RestoreView {
-            sql: "/data/backups/blog-1.sql".into(),
+            sql: Some("/data/backups/blog-1.sql".into()),
             config: Some("/data/backups/blog-wp-config-1.php".into()),
             failed_step: "change-address".into(),
+            message: String::new(),
         };
         restore(&mut fx, Path::new("/s/blog"), &v).unwrap();
         assert_eq!(
@@ -744,8 +798,64 @@ mod tests {
             Path::new("/b/x.php"),
         )
         .unwrap_err();
-        assert_eq!(e, "wp-config.php already uses https://blog.bas.");
+        assert_eq!(e.message, "wp-config.php already uses https://blog.bas.");
+        assert_eq!(e.restore, None);
         assert!(fx.calls.is_empty());
+    }
+
+    #[test]
+    fn fix_address_failure_offers_config_restore() {
+        let cfg = locadev_core::wpconfig::parse(CONFIG);
+        let mut fx = FakeWp {
+            fail_on: Some("config set"),
+            ..FakeWp::default()
+        };
+        let f = fix_address(
+            &mut fx,
+            Path::new("/s/blog"),
+            &cfg,
+            "blog",
+            Path::new("/b/blog-wp-config-1.php"),
+        )
+        .unwrap_err();
+        assert!(f.message.contains("config set"), "{}", f.message);
+        assert_eq!(
+            f.restore,
+            Some(RestoreView {
+                sql: None,
+                config: Some("/b/blog-wp-config-1.php".into()),
+                failed_step: "fix-address".into(),
+                message: "wp-config.php may be partly changed. You can put the old one back."
+                    .into(),
+            })
+        );
+        // Putting it back copies only wp-config.php.
+        let mut fx = FakeWp::default();
+        restore(&mut fx, Path::new("/s/blog"), &f.restore.unwrap()).unwrap();
+        assert_eq!(fx.calls, ["copy blog-wp-config-1.php wp-config.php"]);
+    }
+
+    #[test]
+    fn flush_failure_says_the_data_is_in() {
+        let mut fx = FakeWp {
+            fail_on: Some("cache flush"),
+            ..FakeWp::default()
+        };
+        let v = go(&mut fx, false).0.unwrap_err().restore.unwrap();
+        assert_eq!(v.failed_step, "flush");
+        assert_eq!(
+            v.message,
+            "The data is already in: only clearing the caches failed. You can keep it, or put the old database back."
+        );
+        let mut fx = FakeWp {
+            fail_on: Some("search-replace"),
+            ..FakeWp::default()
+        };
+        let v = go(&mut fx, true).0.unwrap_err().restore.unwrap();
+        assert_eq!(
+            v.message,
+            "The database was changed. You can put the old one back, with the old wp-config.php."
+        );
     }
 
     #[test]

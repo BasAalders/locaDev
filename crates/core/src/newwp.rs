@@ -187,6 +187,7 @@ pub fn run(
                 database: t.database.clone(),
                 user: "root".into(),
                 password: String::new(),
+                from_wp_config: false,
             };
             fx.ensure_database(&db).map_err(|e| {
                 fail(

@@ -277,7 +277,8 @@ mod tests {
             Some(crate::services::DbNeed {
                 database: "blog".into(),
                 user: "wp".into(),
-                password: "pw".into()
+                password: "pw".into(),
+                from_wp_config: true,
             })
         );
         assert_eq!(i.needs.services, BTreeSet::from([Service::MariaDb]));

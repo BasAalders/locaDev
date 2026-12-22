@@ -154,6 +154,16 @@ pub fn check_old(old: &str) -> Result<(), String> {
     }
 }
 
+/// The old address as search-replace gets it: trimmed, no trailing `/`.
+pub fn normalize_old(old: &str) -> String {
+    old.trim().trim_end_matches('/').to_string()
+}
+
+/// `https://a` → `https:\/\/a`, as JSON (Gutenberg, Elementor) stores it.
+fn json_escaped(url: &str) -> String {
+    url.replace('/', "\\/")
+}
+
 pub struct ImportPlan {
     /// The address in the file.
     pub old: String,
@@ -262,22 +272,27 @@ pub fn cmds(
             wp(&["db", "import", &path(file)], folder),
         ],
         ImportStep::ChangeAddress => {
-            let sr = |old: &str| {
+            let sr = |old: &str, new: &str| {
                 wp(
                     &[
                         "search-replace",
                         old,
-                        &p.new,
+                        new,
                         "--all-tables-with-prefix",
                         "--skip-columns=guid",
                     ],
                     folder,
                 )
             };
-            let mut out = vec![sr(&p.old)];
-            if let Some(other) = other_scheme(&p.old).filter(|o| !same_address(o, &p.new)) {
-                out.push(sr(&other));
+            let old = normalize_old(&p.old);
+            let new = normalize_old(&p.new);
+            let mut olds = vec![old.clone()];
+            if let Some(other) = other_scheme(&old).filter(|o| !same_address(o, &new)) {
+                olds.push(other);
             }
+            let mut out: Vec<Cmd> = olds.iter().map(|o| sr(o, &new)).collect();
+            let new_esc = json_escaped(&new);
+            out.extend(olds.iter().map(|o| sr(&json_escaped(o), &new_esc)));
             out
         }
         ImportStep::Flush => vec![
@@ -454,22 +469,78 @@ INSERT INTO `wpx_options` (`option_id`, `option_name`, `option_value`, `autoload
                 s(&["db", "import", "C:/Downloads/export.sql"])
             ]
         );
-        let sr = |old: &str| {
-            s(&[
-                "search-replace",
-                old,
-                "https://blog.bas",
-                "--all-tables-with-prefix",
-                "--skip-columns=guid",
-            ])
-        };
+        let new = "https://blog.bas";
+        let esc = "https:\\/\\/blog.bas";
         assert_eq!(
             args(ImportStep::ChangeAddress, &c),
-            [sr("https://www.myblog.nl"), sr("http://www.myblog.nl")]
+            [
+                sr("https://www.myblog.nl", new),
+                sr("http://www.myblog.nl", new),
+                sr("https:\\/\\/www.myblog.nl", esc),
+                sr("http:\\/\\/www.myblog.nl", esc),
+            ]
         );
         assert_eq!(
             args(ImportStep::Flush, &c),
             [s(&["cache", "flush"]), s(&["rewrite", "flush"])]
+        );
+    }
+
+    fn change_address(old: &str) -> Vec<Vec<String>> {
+        let p = ImportPlan {
+            old: old.into(),
+            ..plan(false)
+        };
+        cmds(
+            ImportStep::ChangeAddress,
+            &p,
+            &cfg("wp_", "localhost"),
+            "blog",
+            Path::new("C:/Sites/blog"),
+            Path::new("C:/x.sql"),
+            Path::new("C:/b.sql"),
+        )
+        .into_iter()
+        .map(|c| c.args)
+        .collect()
+    }
+
+    fn sr(old: &str, new: &str) -> Vec<String> {
+        s(&[
+            "search-replace",
+            old,
+            new,
+            "--all-tables-with-prefix",
+            "--skip-columns=guid",
+        ])
+    }
+
+    #[test]
+    fn trailing_slash_in_old_address_is_dropped() {
+        let got = change_address(" https://a.nl/ ");
+        assert_eq!(got[0], sr("https://a.nl", "https://blog.bas"));
+        assert_eq!(got[1], sr("http://a.nl", "https://blog.bas"));
+        assert_eq!(normalize_old(" https://a.nl// "), "https://a.nl");
+    }
+
+    #[test]
+    fn change_address_also_replaces_json_escaped_forms() {
+        assert_eq!(
+            change_address("https://a.nl"),
+            [
+                sr("https://a.nl", "https://blog.bas"),
+                sr("http://a.nl", "https://blog.bas"),
+                sr("https:\\/\\/a.nl", "https:\\/\\/blog.bas"),
+                sr("http:\\/\\/a.nl", "https:\\/\\/blog.bas"),
+            ]
+        );
+        // The other scheme of the site's own address is skipped, escaped too.
+        assert_eq!(
+            change_address("http://blog.bas"),
+            [
+                sr("http://blog.bas", "https://blog.bas"),
+                sr("http:\\/\\/blog.bas", "https:\\/\\/blog.bas"),
+            ]
         );
     }
 

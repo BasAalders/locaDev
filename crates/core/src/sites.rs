@@ -1981,7 +1981,8 @@ mod tests {
             [DbNeed {
                 database: "blogdb".into(),
                 user: "wp".into(),
-                password: "pw".into()
+                password: "pw".into(),
+                from_wp_config: true,
             }]
         );
         let conf = std::fs::read_to_string(t.sites.vhost_file("blog")).unwrap();

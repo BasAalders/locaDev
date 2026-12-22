@@ -95,11 +95,16 @@ export interface AddressFix {
 	now: string;
 }
 
-/** The last Bring in that failed after Load: what can be put back. */
+/** The last Bring in that failed after Load, or a Fix address that failed
+ * after its backup copy: what can be put back. */
 export interface RestoreView {
-	sql: string;
+	/** null when only wp-config.php goes back. */
+	sql: string | null;
 	config: string | null;
+	/** An import step's id, or 'fix-address'. */
 	failed_step: string;
+	/** What happened, in plain sentences. */
+	message: string;
 }
 
 export interface WpView {
@@ -219,7 +224,8 @@ export interface SnapView {
 export const snapshotList = (name: string) => invoke<SnapView>('snapshot_list', { name });
 /** Returns the new file name. */
 export const snapshotTake = (name: string, label: string) => invoke<string>('snapshot_take', { name, label });
-export const snapshotRestore = (name: string, file: string) => invoke<void>('snapshot_restore', { name, file });
+/** Resolves to a note when the automatic snapshot was skipped (no database yet). */
+export const snapshotRestore = (name: string, file: string) => invoke<string | null>('snapshot_restore', { name, file });
 export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
 export interface EnvOpen {
 	exists: boolean;

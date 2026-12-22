@@ -1,6 +1,6 @@
 // WordPress screens' logic (New WordPress site, Bring in a database), kept
 // out of the components so it can be tested.
-import type { ImportPreview, ImportStep } from '$lib/api';
+import type { ImportPreview, ImportStep, StepState } from '$lib/api';
 
 /** The New WordPress site dialog's defaults for a name. */
 export function wpDefaults(name: string): { title: string; admin_user: string; admin_email: string } {
@@ -46,4 +46,15 @@ export function importStepLabels(fix: boolean): { id: ImportStep; label: string 
 /** Whether two addresses are the same, ignoring a trailing slash. */
 export function sameAddress(a: string, b: string): boolean {
 	return a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '');
+}
+
+/** What a stopped Bring in says about the state it left, from its steps. */
+export function bringInFailedNote(states: Partial<Record<ImportStep, StepState>>): string {
+	const touched = states.load !== undefined && states.load !== 'pending';
+	if (!touched) return 'Nothing was changed.';
+	if (states.flush === 'failed') {
+		return 'The data is already in: only clearing the caches failed. You can keep it, or put the old database back.';
+	}
+	const withConfig = states['fix-config'] === 'done' ? ', with the old wp-config.php' : '';
+	return `The database was changed. You can put the old one back${withConfig}.`;
 }

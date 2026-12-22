@@ -23,7 +23,7 @@
 		type StepState
 	} from '$lib/api';
 	import { errorMessage } from './sites';
-	import { bringInWarnings, importStepLabels, sameAddress } from './wordpress';
+	import { bringInFailedNote, bringInWarnings, importStepLabels, sameAddress } from './wordpress';
 
 	interface Props {
 		open: boolean;
@@ -225,11 +225,7 @@
 				{:else}
 					<Alert tone="danger" title="Bring in stopped">
 						<p class="why">{runError}</p>
-						{#if touched}
-							<p>The database was changed. You can put the old one back{states['fix-config'] === 'done' ? ', with the old wp-config.php' : ''}.</p>
-						{:else}
-							<p>Nothing was changed.</p>
-						{/if}
+						<p>{bringInFailedNote(states)}</p>
 						{#if restoreError}<p class="why">Putting it back failed: {restoreError}</p>{/if}
 					</Alert>
 				{/if}

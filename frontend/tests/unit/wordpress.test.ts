@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ImportPreview, NewSiteView } from '$lib/api';
-import { bringInWarnings, importStepLabels, wpDefaults } from '$lib/sites/wordpress';
+import { bringInFailedNote, bringInWarnings, importStepLabels, wpDefaults } from '$lib/sites/wordpress';
 import { jobTitle } from '$lib/sites/newsite';
 
 describe('wpDefaults', () => {
@@ -54,5 +54,22 @@ describe('jobTitle', () => {
 	it('names a WordPress job', () => {
 		const v = { kind: 'wordpress', target: { name: 'blog' } } as unknown as NewSiteView;
 		expect(jobTitle(v)).toBe('New WordPress site blog');
+	});
+});
+
+describe('bringInFailedNote', () => {
+	it('says the data is in when only Flush failed', () => {
+		expect(bringInFailedNote({ backup: 'done', load: 'done', 'change-address': 'done', flush: 'failed' })).toBe(
+			'The data is already in: only clearing the caches failed. You can keep it, or put the old database back.'
+		);
+	});
+	it('offers the old database (and wp-config.php) after Load', () => {
+		expect(bringInFailedNote({ backup: 'done', load: 'failed' })).toBe('The database was changed. You can put the old one back.');
+		expect(bringInFailedNote({ backup: 'done', 'fix-config': 'done', load: 'done', 'change-address': 'failed' })).toBe(
+			'The database was changed. You can put the old one back, with the old wp-config.php.'
+		);
+	});
+	it('says nothing changed before Load', () => {
+		expect(bringInFailedNote({ backup: 'failed' })).toBe('Nothing was changed.');
 	});
 });
