@@ -393,6 +393,8 @@ Plans: `docs/superpowers/plans/2026-12-18-m5a-php-and-tools.md` and `2026-12-18-
    - **M6a Site types, plain PHP, Node** *(built 2026-12-19)*: every site has a type (detected, changeable on the details page, a badge on the Sites page); PHP sites get a **Start MariaDB with this site** switch; Node sites run `npm run dev` on a stored port 3100–3199 behind nginx (WebSockets, a "starting" page); **New site** chooser with **New Node app** (Next.js, Nuxt, Vite + React/Vue/Svelte). Details: `2026-12-19-m6-other-project-types-design.md` ("As built (M6a)").
    - **M6b WordPress**: WP-CLI, WordPress sites, New WordPress site, Bring in a database.
 
+7. **M7 Developer features and the full vpsManager look** *(owner picked, 2026-12-21; built 2026-12-22)*: Xdebug switch, Database snapshots, Redis, Dumps, Command palette, Proxy any port, Scheduler and commands, Logs, .env editor, Git on sites, Doctor, and every Appearance option vpsManager has. Details: `2026-12-21-m7-developer-features-design.md`.
+
 Each milestone gets its own plan before work starts and ends usable and testable through self-update.
 
 ## 11. Open questions (owner to answer)
