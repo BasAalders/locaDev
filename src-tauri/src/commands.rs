@@ -563,7 +563,16 @@ pub async fn site_details(app: AppHandle, name: String) -> Result<SiteDetails, S
                 .any(|p| p.name == n && matches!(p.state, ProcState::Running { .. }))
         };
         let mut skipped = info.dev.skipped.clone();
-        skipped.extend(info.needs.notes.iter().cloned());
+        let ini = sites.dirs.php(&site.php).join("php.ini");
+        let phpredis = std::fs::read_to_string(ini)
+            .is_ok_and(|t| locadev_core::phpini::extension_on(&t, "redis"));
+        skipped.extend(
+            info.needs
+                .notes
+                .iter()
+                .filter(|n| !(phpredis && *n == locadev_core::services::PHPREDIS_NOTE))
+                .cloned(),
+        );
         Ok(SiteDetails {
             name: site.name.clone(),
             url: format!("https://{}.bas", site.name),

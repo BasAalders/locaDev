@@ -215,17 +215,41 @@ pub fn install_xdebug(dirs: &DataDirs, minor: &str, spec: &ToolSpec, bytes: &[u8
     if let Some(expected) = &spec.sha256 {
         verify_sha256(bytes, expected).with_context(|| format!("Xdebug {}", spec.version))?;
     }
-    let file = xdebug_file(dirs, minor);
-    let ext = file.parent().context("Xdebug's folder has no parent")?;
+    put_ext_dll(&xdebug_file(dirs, minor), minor, bytes)
+}
+
+/// Puts an extension's DLL in PHP `minor`'s `ext` folder in one rename.
+fn put_ext_dll(file: &Path, minor: &str, bytes: &[u8]) -> Result<()> {
+    let ext = file.parent().context("the ext folder has no parent")?;
     if !ext.is_dir() {
         anyhow::bail!("PHP {minor} is not installed");
     }
-    let fresh = with_suffix(&file, ".new");
+    let fresh = with_suffix(file, ".new");
     std::fs::write(&fresh, bytes).with_context(|| format!("cannot write {}", fresh.display()))?;
-    std::fs::rename(&fresh, &file).map_err(|e| {
+    std::fs::rename(&fresh, file).map_err(|e| {
         let _ = std::fs::remove_file(&fresh);
-        anyhow::anyhow!("cannot put Xdebug in place: {e}")
+        anyhow::anyhow!("cannot put {} in place: {e}", file.display())
     })
+}
+
+/// Where phpredis goes for PHP `minor`.
+pub fn phpredis_file(dirs: &DataDirs, minor: &str) -> PathBuf {
+    dirs.php(minor).join("ext").join("php_redis.dll")
+}
+
+/// Checks the download, then puts its `php_redis.dll` in PHP `minor`'s
+/// `ext` folder. A bad download leaves what is there.
+pub fn install_phpredis(dirs: &DataDirs, minor: &str, spec: &ToolSpec, bytes: &[u8]) -> Result<()> {
+    use std::io::Read;
+    if let Some(expected) = &spec.sha256 {
+        verify_sha256(bytes, expected).with_context(|| format!("phpredis {}", spec.version))?;
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    let mut dll = Vec::new();
+    zip.by_name("php_redis.dll")
+        .context("the download has no php_redis.dll")?
+        .read_to_end(&mut dll)?;
+    put_ext_dll(&phpredis_file(dirs, minor), minor, &dll)
 }
 
 /// `tools/php/8.4` → `tools/php/8.4.new` (not `8.new`).
@@ -722,5 +746,33 @@ mod tests {
         let d = DataDirs::new(tmp.path().into());
         assert!(install_xdebug(&d, "8.4", &xdebug_spec(None), b"dll").is_err());
         assert!(!d.php("8.4").exists());
+    }
+
+    #[test]
+    fn phpredis_takes_only_the_dll_from_its_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDirs::new(tmp.path().into());
+        let ext = d.php("8.4").join("ext");
+        std::fs::create_dir_all(&ext).unwrap();
+        let spec = |bytes: &[u8]| ToolSpec {
+            id: "phpredis",
+            version: "6.3.0".into(),
+            url: String::new(),
+            sha256: Some(sha(bytes)),
+            kind: ToolKind::Zip {
+                strip_top_dir: false,
+            },
+        };
+        let good = zip_of(&[("README.md", "r"), ("php_redis.dll", "dll")]);
+        install_phpredis(&d, "8.4", &spec(&good), &good).unwrap();
+        assert_eq!(std::fs::read(phpredis_file(&d, "8.4")).unwrap(), b"dll");
+        assert_eq!(std::fs::read_dir(&ext).unwrap().count(), 1);
+        // Changed, or without the DLL: the one in place stays.
+        let evil = zip_of(&[("php_redis.dll", "evil")]);
+        assert!(install_phpredis(&d, "8.4", &spec(&good), &evil).is_err());
+        let none = zip_of(&[("README.md", "r")]);
+        assert!(install_phpredis(&d, "8.4", &spec(&none), &none).is_err());
+        assert_eq!(std::fs::read(phpredis_file(&d, "8.4")).unwrap(), b"dll");
+        assert!(install_phpredis(&d, "8.3", &spec(&good), &good).is_err());
     }
 }

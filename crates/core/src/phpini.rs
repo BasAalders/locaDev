@@ -179,6 +179,13 @@ pub fn extensions(ini: &str, dlls: &[String]) -> Vec<Extension> {
     list
 }
 
+/// Whether php.ini loads extension `name`.
+pub fn extension_on(ini: &str, name: &str) -> bool {
+    lines(ini)
+        .iter()
+        .any(|(l, _)| names_extension(key_value(l), name))
+}
+
 pub fn set_extension(ini: &str, name: &str, on: bool) -> String {
     let name = extension_name(name);
     let ls = lines(ini);
@@ -234,9 +241,7 @@ const XDEBUG_SETTINGS: [(&str, &str); 4] = [
 
 /// Xdebug is loaded by an active `zend_extension` line.
 pub fn xdebug_on(ini: &str) -> bool {
-    lines(ini)
-        .iter()
-        .any(|(l, _)| names_extension(key_value(l), "xdebug"))
+    extension_on(ini, "xdebug")
 }
 
 /// The Xdebug switch: on loads it with locaDev's settings (step debugging
@@ -525,5 +530,13 @@ mod tests {
         assert!(startup_errors("", e).unwrap().contains("Unable to load"));
         assert!(startup_errors("Warning: Unable to load x\n[PHP Modules]", "").is_some());
         assert_eq!(startup_errors("[PHP Modules]\ncore\n", ""), None);
+    }
+
+    #[test]
+    fn an_extension_is_on_when_an_active_line_loads_it() {
+        assert!(extension_on("extension=redis\n", "redis"));
+        assert!(extension_on("extension = php_redis.dll\n", "redis"));
+        assert!(!extension_on(";extension=redis\n", "redis"));
+        assert!(!extension_on("extension=gd\n", "redis"));
     }
 }

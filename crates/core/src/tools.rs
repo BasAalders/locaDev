@@ -1,6 +1,6 @@
 //! Tools locaDev downloads into its data folder: nginx, mkcert, PHP,
 //! Composer, Node, MariaDB, Meilisearch, Mailpit, cloudflared, WP-CLI and
-//! Redis; Xdebug per PHP version.
+//! Redis; Xdebug and phpredis per PHP version.
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -157,22 +157,94 @@ pub fn pinned_tools() -> Vec<ToolSpec> {
 /// built with the same compiler as windows.php.net's PHP (VS16 for 8.0-8.3,
 /// VS17 from 8.4). Xdebug 3.5 supports PHP 8.2 and later; 8.0 and 8.1 stay
 /// on 3.4. Versions from `git ls-remote --tags github.com/xdebug/xdebug`
-/// (2026-12-21). Not hashed: xdebug.org could not be reached from where this
-/// was built (M7 rulings).
+/// (2026-12-21); checksums as published on xdebug.org/download/historical
+/// and checked against the files (2026-12-22).
 pub fn xdebug_dll(minor: &str) -> Result<ToolSpec> {
-    let (version, vs) = match minor {
-        "8.0" | "8.1" => ("3.4.7", "vs16"),
-        "8.2" | "8.3" => ("3.5.3", "vs16"),
-        "8.4" | "8.5" => ("3.5.3", "vs17"),
+    let (version, vs, sha256) = match minor {
+        "8.0" => (
+            "3.4.7",
+            "vs16",
+            "c7ab12458cbc3019cdf4c13bf2fa76a5a05a30969bc31a84469e800143e97f9e",
+        ),
+        "8.1" => (
+            "3.4.7",
+            "vs16",
+            "5d0b832c0b71880314e817563ffbe8ca0fa19329bde786e139d265e64787043a",
+        ),
+        "8.2" => (
+            "3.5.3",
+            "vs16",
+            "b449eda7eeefc80c651fac334582c5f0877cd72cfe55fc1c5f0f98bf6a4edb94",
+        ),
+        "8.3" => (
+            "3.5.3",
+            "vs16",
+            "4c80487592484c36d21a7006a53738dfc07884fc6867720ddc5c11559371cdce",
+        ),
+        "8.4" => (
+            "3.5.3",
+            "vs17",
+            "a94d4fcfe4086a300b2decaf7c04e59f4981aa5e56992d48b55c5e49dfd9b9ee",
+        ),
+        "8.5" => (
+            "3.5.3",
+            "vs17",
+            "0a0d52bf276dad7e5f90ac30a5110b3119d291b20c118be0cb7f5752064f1811",
+        ),
         _ => bail!("locaDev has no Xdebug for PHP {minor}"),
     };
     Ok(ToolSpec {
         id: "xdebug",
         version: version.into(),
         url: format!("https://xdebug.org/files/php_xdebug-{version}-{minor}-nts-{vs}-x86_64.dll"),
-        sha256: None,
+        sha256: Some(sha256.into()),
         kind: ToolKind::Exe {
             file_name: "php_xdebug.dll",
+        },
+    })
+}
+
+/// phpredis (PHP's `redis` extension) for PHP `minor`: PECL's Windows build
+/// from php.net, non-thread-safe x64. Hashed here (2026-12-22): php.net
+/// lists no checksums for it.
+pub fn phpredis_zip(minor: &str) -> Result<ToolSpec> {
+    let version = "6.3.0";
+    let (vs, sha256) = match minor {
+        "8.0" => (
+            "vs16",
+            "9d3143049d3c27e715ea92a023dfab92389df985aec224d6ed9d092b4ba5ea9a",
+        ),
+        "8.1" => (
+            "vs16",
+            "952ec845408e343f273eab109e62a9c7732178d93985120736da4a171d41b9b0",
+        ),
+        "8.2" => (
+            "vs16",
+            "b2b730b99b97352212b338c01f7dde577857e31c5f8e1d011ec2871e63f8f87c",
+        ),
+        "8.3" => (
+            "vs16",
+            "519fc1bdf54323d3ab08443c66f77e783d314c13b532e27cc8b390def7f81b60",
+        ),
+        "8.4" => (
+            "vs17",
+            "6db881ed172703962002d7e02dacc8ddb3f789904c648fee3e6ceec1319679cd",
+        ),
+        "8.5" => (
+            "vs17",
+            "481d6d1af45060ab41af6abe250faa270276fc47a493badc2e178024cdf6e255",
+        ),
+        _ => bail!("locaDev has no phpredis for PHP {minor}"),
+    };
+    Ok(ToolSpec {
+        id: "phpredis",
+        version: version.into(),
+        url: format!(
+            "https://downloads.php.net/~windows/pecl/releases/redis/{version}/php_redis-{version}-{minor}-nts-{vs}-x64.zip"
+        ),
+        sha256: Some(sha256.into()),
+        kind: ToolKind::Zip {
+            strip_top_dir: false,
         },
     })
 }
@@ -633,5 +705,27 @@ mod tests {
         assert!(!ini.contains("extension=intl"));
         assert!(ini.contains("memory_limit = 512M"));
         assert!(ini.contains("smtp_port = 1025"));
+    }
+
+    #[test]
+    fn php_extension_downloads_are_pinned_per_version() {
+        let mut seen = std::collections::BTreeSet::new();
+        for minor in ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
+            for s in [xdebug_dll(minor).unwrap(), phpredis_zip(minor).unwrap()] {
+                let sha = s.sha256.unwrap_or_else(|| panic!("{} {minor}", s.id));
+                assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+                assert!(s.url.contains(&format!("-{minor}-nts-")), "{}", s.url);
+                assert!(
+                    seen.insert(sha),
+                    "{} {minor}: another file's checksum",
+                    s.id
+                );
+            }
+        }
+        assert_eq!(
+            phpredis_zip("8.4").unwrap().url,
+            "https://downloads.php.net/~windows/pecl/releases/redis/6.3.0/php_redis-6.3.0-8.4-nts-vs17-x64.zip"
+        );
+        assert!(phpredis_zip("../8.4").is_err());
     }
 }

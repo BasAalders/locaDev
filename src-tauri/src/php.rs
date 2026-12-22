@@ -9,10 +9,11 @@ use locadev_core::paths::DataDirs;
 use locadev_core::phpini::{self, Extension, IniSettings};
 use locadev_core::phpmgr::{PhpVersion, can_remove, can_update, newer_patch};
 use locadev_core::setup::{
-    ensure_php_ini, exe_name, install_tool_keep, install_xdebug, xdebug_file,
+    ensure_php_ini, exe_name, install_phpredis, install_tool_keep, install_xdebug, phpredis_file,
+    xdebug_file,
 };
 use locadev_core::shims;
-use locadev_core::tools::{php_from_releases_json, php_minors, xdebug_dll};
+use locadev_core::tools::{ToolSpec, php_from_releases_json, php_minors, phpredis_zip, xdebug_dll};
 use locadev_core::update::Cmd;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -214,13 +215,14 @@ fn fetch_and_install(app: &AppHandle, minor: &str, check: bool) -> Result<(), St
         if check {
             can_update(&version_row(&sites, minor))?;
         }
-        // Xdebug fits every patch of its minor, and php.ini may load it.
+        // Xdebug and phpredis fit every patch of their minor, and php.ini
+        // may load them.
         install_tool_keep(
             &dirs,
             &spec,
             Some(minor),
             &bytes,
-            &["php.ini", "ext/php_xdebug.dll"],
+            &["php.ini", "ext/php_xdebug.dll", "ext/php_redis.dll"],
         )
         .map_err(|e| format!("{e:#}"))?;
     }
@@ -328,6 +330,17 @@ fn ext_dlls(dirs: &DataDirs, minor: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The extensions the PHP page lists: the DLLs in `ext`, and phpredis
+/// where locaDev can download it.
+fn offered_dlls(dirs: &DataDirs, minor: &str) -> Vec<String> {
+    let mut dlls = ext_dlls(dirs, minor);
+    if phpredis_zip(minor).is_ok() {
+        // `phpini::extensions` lists a name once.
+        dlls.push("php_redis.dll".into());
+    }
+    dlls
+}
+
 #[tauri::command]
 pub async fn php_ini(app: AppHandle, minor: String) -> Result<IniView, String> {
     read_sites(app, move |_, sites| {
@@ -340,7 +353,7 @@ pub async fn php_ini(app: AppHandle, minor: String) -> Result<IniView, String> {
         Ok(IniView {
             path: path.display().to_string(),
             settings: phpini::read_settings(&text),
-            extensions: phpini::extensions(&text, &ext_dlls(&sites.dirs, &minor)),
+            extensions: phpini::extensions(&text, &offered_dlls(&sites.dirs, &minor)),
             running: !sites.on_sites_using(&minor).is_empty(),
         })
     })
@@ -436,26 +449,82 @@ pub async fn php_extension_set(
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Err(format!("{name} is not an extension name"));
     }
+    if on && name == "redis" {
+        fetch_extension(app.clone(), minor.clone(), &PHPREDIS).await?;
+    }
     change_ini(app, minor, move |old| {
         Ok(phpini::set_extension(old, &name, on))
     })
     .await
 }
 
-/// Puts Xdebug for PHP `minor` in its `ext` folder, downloading it with
-/// `fetch` only when it is not there yet.
-fn ensure_xdebug(
+/// An extension locaDev downloads for a PHP version when it is turned on.
+struct Download {
+    label: &'static str,
+    file: fn(&DataDirs, &str) -> PathBuf,
+    spec: fn(&str) -> anyhow::Result<ToolSpec>,
+    install: fn(&DataDirs, &str, &ToolSpec, &[u8]) -> anyhow::Result<()>,
+}
+
+const XDEBUG: Download = Download {
+    label: "Xdebug",
+    file: xdebug_file,
+    spec: xdebug_dll,
+    install: install_xdebug,
+};
+
+const PHPREDIS: Download = Download {
+    label: "phpredis",
+    file: phpredis_file,
+    spec: phpredis_zip,
+    install: install_phpredis,
+};
+
+/// Puts the extension for PHP `minor` in its `ext` folder, downloading it
+/// with `fetch` only when it is not there yet.
+fn ensure_extension(
+    ext: &Download,
     dirs: &DataDirs,
     minor: &str,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
     installed(dirs, minor)?;
-    if xdebug_file(dirs, minor).is_file() {
+    if (ext.file)(dirs, minor).is_file() {
         return Ok(());
     }
-    let spec = xdebug_dll(minor).map_err(|e| e.to_string())?;
+    let spec = (ext.spec)(minor).map_err(|e| e.to_string())?;
     let bytes = fetch(&spec.url)?;
-    install_xdebug(dirs, minor, &spec, &bytes).map_err(|e| format!("{e:#}"))
+    (ext.install)(dirs, minor, &spec, &bytes).map_err(|e| format!("{e:#}"))
+}
+
+/// [`ensure_extension`] from the network, with progress on the PHP page.
+async fn fetch_extension(
+    app: AppHandle,
+    minor: String,
+    ext: &'static Download,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _pass = state.gate.begin(Work::Php).map_err(gate_message)?;
+        let dirs = state
+            .sites
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .dirs
+            .clone();
+        ensure_extension(ext, &dirs, &minor, |url| {
+            let p = Progress {
+                step: ext.label.into(),
+                done: 0,
+                total: 1,
+                bytes: 0,
+                size: 0,
+            };
+            download(&app, url, p, "php-progress")
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Whether PHP `minor` loads Xdebug (the site details page).
@@ -474,30 +543,7 @@ pub async fn php_xdebug(app: AppHandle, minor: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn php_set_xdebug(app: AppHandle, minor: String, on: bool) -> Result<(), String> {
     if on {
-        let fetch_app = app.clone();
-        let fetch_minor = minor.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let state = fetch_app.state::<AppState>();
-            let _pass = state.gate.begin(Work::Php).map_err(gate_message)?;
-            let dirs = state
-                .sites
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .dirs
-                .clone();
-            ensure_xdebug(&dirs, &fetch_minor, |url| {
-                let p = Progress {
-                    step: "Xdebug".into(),
-                    done: 0,
-                    total: 1,
-                    bytes: 0,
-                    size: 0,
-                };
-                download(&fetch_app, url, p, "php-progress")
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        fetch_extension(app.clone(), minor.clone(), &XDEBUG).await?;
     }
     change_ini(app, minor, move |old| Ok(phpini::set_xdebug(old, on))).await
 }
@@ -613,6 +659,28 @@ mod tests {
         dirs
     }
 
+    /// Xdebug, but with the checksum of the test's own bytes.
+    const XDEBUG_FAKE: Download = Download {
+        spec: |minor| {
+            Ok(ToolSpec {
+                sha256: None,
+                ..xdebug_dll(minor)?
+            })
+        },
+        ..XDEBUG
+    };
+
+    #[test]
+    fn a_changed_extension_download_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = php_84(&tmp);
+        for ext in [&XDEBUG, &PHPREDIS] {
+            let e = ensure_extension(ext, &dirs, "8.4", |_| Ok(b"evil".to_vec())).unwrap_err();
+            assert!(e.contains("damaged or changed"), "{}: {e}", ext.label);
+            assert!(!(ext.file)(&dirs, "8.4").exists());
+        }
+    }
+
     #[test]
     fn xdebug_is_downloaded_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -622,8 +690,8 @@ mod tests {
             fetched.borrow_mut().push(url.to_string());
             Ok(b"dll".to_vec())
         };
-        ensure_xdebug(&dirs, "8.4", fetch).unwrap();
-        ensure_xdebug(&dirs, "8.4", fetch).unwrap();
+        ensure_extension(&XDEBUG_FAKE, &dirs, "8.4", fetch).unwrap();
+        ensure_extension(&XDEBUG_FAKE, &dirs, "8.4", fetch).unwrap();
         assert_eq!(fetched.borrow().len(), 1, "{:?}", fetched.borrow());
         assert!(fetched.borrow()[0].contains("8.4-nts-vs17-x86_64.dll"));
         assert_eq!(std::fs::read(xdebug_file(&dirs, "8.4")).unwrap(), b"dll");
@@ -635,18 +703,21 @@ mod tests {
         let dirs = php_84(&tmp);
         let fetch = |_: &str| -> Result<Vec<u8>, String> { panic!("fetched") };
         assert!(
-            ensure_xdebug(&dirs, "8.3", fetch)
+            ensure_extension(&XDEBUG_FAKE, &dirs, "8.3", fetch)
                 .unwrap_err()
                 .contains("not installed")
         );
-        assert!(ensure_xdebug(&dirs, "../8.4", fetch).is_err());
+        assert!(ensure_extension(&XDEBUG_FAKE, &dirs, "../8.4", fetch).is_err());
     }
 
     #[test]
     fn a_failed_xdebug_download_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = php_84(&tmp);
-        let e = ensure_xdebug(&dirs, "8.4", |_| Err("could not download x".into())).unwrap_err();
+        let e = ensure_extension(&XDEBUG_FAKE, &dirs, "8.4", |_| {
+            Err("could not download x".into())
+        })
+        .unwrap_err();
         assert!(e.contains("could not download"), "{e}");
         assert!(!xdebug_file(&dirs, "8.4").exists());
     }
@@ -700,5 +771,22 @@ mod tests {
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn redis_is_offered_before_its_dll_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = php_84(&tmp);
+        std::fs::write(dirs.php("8.4").join("ext").join("php_gd.dll"), "").unwrap();
+        let names = |dirs: &DataDirs, minor: &str| -> Vec<String> {
+            phpini::extensions("", &offered_dlls(dirs, minor))
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        assert_eq!(names(&dirs, "8.4"), ["gd", "redis"]);
+        std::fs::write(locadev_core::setup::phpredis_file(&dirs, "8.4"), "").unwrap();
+        assert_eq!(names(&dirs, "8.4"), ["gd", "redis"], "once");
+        assert!(names(&dirs, "7.4").is_empty(), "no phpredis for it");
     }
 }

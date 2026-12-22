@@ -101,6 +101,9 @@ const REDIS_KEYS: [&str; 5] = [
     "BROADCAST_CONNECTION",
 ];
 
+/// Said unless the site's PHP loads the `redis` extension.
+pub const PHPREDIS_NOTE: &str = "Laravel talks to Redis through PHP's redis extension, which is off: turn on redis under this PHP version's extensions on the PHP page (or use REDIS_CLIENT=predis with composer require predis/predis)";
+
 /// Redis when a feature uses it and `REDIS_HOST` is this PC. A missing
 /// `REDIS_HOST` counts as this PC: that is Laravel's own default.
 fn redis_needs<'a>(get: &impl Fn(&str) -> Option<&'a str>, n: &mut Needs) {
@@ -124,10 +127,7 @@ fn redis_needs<'a>(get: &impl Fn(&str) -> Option<&'a str>, n: &mut Needs) {
     }
     n.services.insert(Service::Redis);
     if !get("REDIS_CLIENT").is_some_and(|c| c.eq_ignore_ascii_case("predis")) {
-        n.notes.push(
-            "locaDev's PHP has no phpredis extension: set REDIS_CLIENT=predis and run composer require predis/predis"
-                .into(),
-        );
+        n.notes.push(PHPREDIS_NOTE.into());
     }
 }
 
@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn phpredis_is_named_as_missing() {
+    fn a_site_that_needs_phpredis_says_so() {
         for client in [None, Some("phpredis")] {
             let mut pairs = vec![("CACHE_STORE", "redis")];
             if let Some(c) = client {
@@ -587,11 +587,7 @@ mod tests {
             }
             let n = needs(&env(&pairs));
             assert!(n.services.contains(&Service::Redis));
-            assert!(
-                n.notes.iter().any(|x| x.contains("predis")),
-                "{:?}",
-                n.notes
-            );
+            assert!(n.notes.iter().any(|x| x == PHPREDIS_NOTE), "{:?}", n.notes);
         }
     }
 
