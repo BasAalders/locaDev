@@ -157,6 +157,7 @@ fn turn_off(app: &AppHandle, names: Option<Vec<String>>) {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .set_on(&name, false);
+            state.commands.after_switch(&name, false, &r);
             if let Err(e) = r {
                 let _ = app.emit("site-error", e.to_string());
             }

@@ -212,6 +212,8 @@ export interface Snapshot {
 	size: number;
 	/** Taken by Restore. */
 	auto: boolean;
+	/** Taken of another database than the site uses now. */
+	other_db: boolean;
 }
 
 export interface SnapView {
@@ -224,8 +226,9 @@ export interface SnapView {
 export const snapshotList = (name: string) => invoke<SnapView>('snapshot_list', { name });
 /** Returns the new file name. */
 export const snapshotTake = (name: string, label: string) => invoke<string>('snapshot_take', { name, label });
-/** Resolves to a note when the automatic snapshot was skipped (no database yet). */
-export const snapshotRestore = (name: string, file: string) => invoke<string | null>('snapshot_restore', { name, file });
+/** `db`: the database the confirmation named; refused when the site uses another by now.
+ * Resolves to a note when the automatic snapshot was skipped (no database yet). */
+export const snapshotRestore = (name: string, file: string, db: string) => invoke<string | null>('snapshot_restore', { name, file, db });
 export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
 export interface EnvOpen {
 	exists: boolean;
@@ -677,8 +680,14 @@ export interface LogSource {
 	id: string;
 	label: string;
 }
-export const siteLog = (name: string, source: string, offset: number) =>
-	invoke<OutputChunk>('site_log', { name, source, offset });
+export interface LogChunk extends OutputChunk {
+	/** Sent back with the next read, so a replaced file is noticed. */
+	mark: string;
+	/** The file was cleared or replaced: `text` is from its start. */
+	restarted: boolean;
+}
+export const siteLog = (name: string, source: string, offset: number, mark: string) =>
+	invoke<LogChunk>('site_log', { name, source, offset, mark });
 export const clearSiteLog = (name: string, source: string) => invoke<void>('clear_site_log', { name, source });
 export const openSiteLog = (name: string, source: string) => invoke<void>('open_site_log', { name, source });
 

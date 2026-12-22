@@ -698,12 +698,26 @@ pub async fn look_inside(app: AppHandle, path: String) -> Result<Inside, String>
 
 #[tauri::command]
 pub async fn remove_site(app: AppHandle, name: String) -> Result<(), String> {
-    with_sites(app, move |s| s.remove(&name).map_err(|e| e.to_string())).await
+    let site = name.clone();
+    let r = with_sites(app.clone(), move |s| {
+        s.remove(&name).map_err(|e| e.to_string())
+    })
+    .await;
+    app.state::<AppState>()
+        .commands
+        .after_switch(&site, false, &r);
+    r
 }
 
 #[tauri::command]
 pub async fn set_site_on(app: AppHandle, name: String, on: bool) -> Result<(), String> {
-    with_sites(app, move |s| s.set_on(&name, on).map_err(|e| e.to_string())).await
+    let site = name.clone();
+    let r = with_sites(app.clone(), move |s| {
+        s.set_on(&name, on).map_err(|e| e.to_string())
+    })
+    .await;
+    app.state::<AppState>().commands.after_switch(&site, on, &r);
+    r
 }
 
 /// Change type on the details page; an on site restarts as the new type.

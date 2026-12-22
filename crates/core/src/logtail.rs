@@ -45,6 +45,43 @@ pub fn read_from(path: &Path, offset: u64, max_bytes: u64) -> (String, u64) {
     (text, start + end as u64)
 }
 
+/// A read that knows a replaced file from a grown one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Marked {
+    pub text: String,
+    pub offset: u64,
+    /// Fingerprint of the bytes just before `offset`; the next read sends it.
+    pub mark: String,
+    /// The file was cleared or replaced: `text` is from its start.
+    pub restarted: bool,
+}
+
+/// [`read_from`], but from the start again when the bytes before `offset`
+/// are no longer those of `mark` (cleared, and grown past `offset` since).
+pub fn read_marked(path: &Path, offset: u64, mark: &str, max_bytes: u64) -> Marked {
+    let restarted = offset > 0 && mark_at(path, offset).as_deref() != Some(mark);
+    let from = if restarted { 0 } else { offset };
+    let (text, offset) = read_from(path, from, max_bytes);
+    Marked {
+        text,
+        offset,
+        mark: mark_at(path, offset).unwrap_or_default(),
+        restarted,
+    }
+}
+
+/// Fingerprint of the (at most 256) bytes before `offset`; `None` when the
+/// file is shorter than that or can't be read.
+fn mark_at(path: &Path, offset: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let n = offset.min(256);
+    let mut buf = vec![0; n as usize];
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(offset - n)).ok()?;
+    f.read_exact(&mut buf).ok()?;
+    Some(crate::envedit::fingerprint(&buf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +130,24 @@ mod tests {
         let f = dir.path().join("b.log");
         std::fs::write(&f, b"ok \xff\n").unwrap();
         assert_eq!(read_from(&f, 0, 1024).0, "ok \u{fffd}\n");
+    }
+
+    #[test]
+    fn a_log_cleared_and_regrown_between_reads_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.log");
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        let a = read_marked(&f, 0, "", 1024);
+        assert_eq!((a.text.as_str(), a.restarted), ("one\ntwo\n", false));
+        std::fs::write(&f, "one\ntwo\nthree\n").unwrap();
+        let b = read_marked(&f, a.offset, &a.mark, 1024);
+        assert_eq!((b.text.as_str(), b.restarted), ("three\n", false));
+        std::fs::write(&f, "new start\nand much more than before\n").unwrap();
+        let c = read_marked(&f, b.offset, &b.mark, 1024);
+        assert!(c.restarted);
+        assert_eq!(c.text, "new start\nand much more than before\n");
+        std::fs::write(&f, "x\n").unwrap();
+        let d = read_marked(&f, c.offset, &c.mark, 1024);
+        assert_eq!((d.text.as_str(), d.restarted), ("x\n", true));
     }
 }

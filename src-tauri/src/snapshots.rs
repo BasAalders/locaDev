@@ -9,8 +9,9 @@ use locadev_core::services::Service;
 use locadev_core::setup::exe_name;
 use locadev_core::sites::Holder;
 use locadev_core::snapshots::{
-    AUTO_LABEL, RestoreStep, Snapshot, dump_args, file_name, find, has_database, list,
-    list_databases_args, load_args, recreate_sql, restore_with, stamp,
+    AUTO_LABEL, RestoreStep, Snapshot, check_target, dump_args, file_name, find, from_other_db,
+    has_database, list, list_databases_args, load_args, owner_label, prune_auto, recreate_sql,
+    restore_with, stamp,
 };
 use locadev_core::spawn::quiet;
 use serde::Serialize;
@@ -45,10 +46,18 @@ impl SnapJob {
 }
 
 #[derive(Serialize)]
+pub struct SnapRow {
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    /// Taken of another database than the site uses now.
+    pub other_db: bool,
+}
+
+#[derive(Serialize)]
 pub struct SnapView {
     /// The site's local database; `None`: snapshots are not offered.
     pub db: Option<String>,
-    pub snapshots: Vec<Snapshot>,
+    pub snapshots: Vec<SnapRow>,
     /// A job for this site runs now.
     pub busy: bool,
 }
@@ -187,10 +196,15 @@ pub async fn snapshot_list(app: AppHandle, name: String) -> Result<SnapView, Str
         let site = sites.cfg.site(&name).ok_or("there is no such site")?;
         let db = inspect(site).needs.db.map(|d| d.database);
         Ok(SnapView {
-            snapshots: if db.is_some() {
-                list(&sites.dirs.snapshots(&name))
-            } else {
-                vec![]
+            snapshots: match &db {
+                Some(db) => list(&sites.dirs.snapshots(&name))
+                    .into_iter()
+                    .map(|snapshot| SnapRow {
+                        other_db: from_other_db(&snapshot, db),
+                        snapshot,
+                    })
+                    .collect(),
+                None => vec![],
             },
             db,
             busy: state.snapshots.running(&name),
@@ -203,28 +217,33 @@ pub async fn snapshot_list(app: AppHandle, name: String) -> Result<SnapView, Str
 #[tauri::command]
 pub async fn snapshot_take(app: AppHandle, name: String, label: String) -> Result<String, String> {
     job(app, name, move |dirs, db, dir| {
-        dump(&dirs, &dir, &db, &label)
+        dump(&dirs, &dir, &db, &owner_label(&label))
     })
     .await
 }
 
 /// Takes a "before-restore" snapshot (when the database exists), then drops
 /// and re-creates the database and loads `file` into it. `Some`: a note
-/// that the snapshot was skipped.
+/// that the snapshot was skipped. `db` is the database the window named: a
+/// site that uses another one by now is refused. Old automatic snapshots go
+/// once the restore worked.
 #[tauri::command]
 pub async fn snapshot_restore(
     app: AppHandle,
     name: String,
     file: String,
+    db: String,
 ) -> Result<Option<String>, String> {
+    let shown = db;
     job(app, name, move |dirs, db, dir| {
+        check_target(&shown, &db)?;
         let path = find(&dir, &file)?;
         let client = mariadb_exe(&dirs, "mariadb");
         // When the list can't be read, try the snapshot as before.
         let exists = run_output(&client, &list_databases_args(), Input::None)
             .map(|out| has_database(&out, &db))
             .unwrap_or(true);
-        restore_with(&path, exists, |step| match step {
+        let note = restore_with(&path, exists, |step| match step {
             RestoreStep::AutoSnapshot => dump(&dirs, &dir, &db, AUTO_LABEL).map(|_| ()),
             RestoreStep::Recreate => run(
                 &client,
@@ -232,7 +251,9 @@ pub async fn snapshot_restore(
                 Input::Text(recreate_sql(&db)?),
             ),
             RestoreStep::Load(p) => run(&client, &load_args(&db), Input::File(p.clone())),
-        })
+        })?;
+        prune_auto(&dir, &file);
+        Ok(note)
     })
     .await
 }

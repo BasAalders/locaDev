@@ -234,9 +234,16 @@ impl<E: Effects> Sites<E> {
     }
 
     /// nginx refuses a site whose log folder is missing (`nginx -t` opens it).
+    /// Its nginx logs are cut here when they grew big; a log that can't be
+    /// cut is left as it is.
     fn make_log_dir(&self, name: &str) -> Result<(), String> {
-        std::fs::create_dir_all(self.dirs.site_logs(name))
-            .map_err(io("create the site's log folder"))
+        let dir = self.dirs.site_logs(name);
+        std::fs::create_dir_all(&dir).map_err(io("create the site's log folder"))?;
+        for f in ["nginx-access.log", "nginx-error.log"] {
+            let _ =
+                crate::logs::trim_file(&dir.join(f), crate::logs::LOG_MAX, crate::logs::LOG_KEEP);
+        }
+        Ok(())
     }
 
     /// The page nginx shows while the site's port does not answer: Node's
@@ -2883,5 +2890,22 @@ mod tests {
         let a = t.sites.begin_share("shop").unwrap().attempt;
         t.sites.end_wait("shop", a, Ok(LINK.into())).unwrap();
         assert_eq!(share_files(&t), ["shop.share.conf"]);
+    }
+
+    #[test]
+    fn turning_a_site_on_cuts_its_big_nginx_logs() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        let dir = t.sites.dirs.site_logs("shop");
+        let line = "a line of the log\n";
+        let big = line.repeat(crate::logs::LOG_MAX as usize / line.len() + 1);
+        for f in ["nginx-access.log", "nginx-error.log"] {
+            std::fs::write(dir.join(f), &big).unwrap();
+        }
+        t.sites.set_on("shop", true).unwrap();
+        for f in ["nginx-access.log", "nginx-error.log"] {
+            let len = std::fs::metadata(dir.join(f)).unwrap().len();
+            assert!(len > 0 && len <= crate::logs::LOG_KEEP, "{f}: {len}");
+        }
     }
 }

@@ -73,6 +73,29 @@ fn laravel_log(dir: &std::path::Path) -> PathBuf {
         .unwrap_or_else(|| dir.join("laravel.log"))
 }
 
+/// An nginx log over this size is cut when its site turns on or off.
+pub const LOG_MAX: u64 = 10 * 1024 * 1024;
+/// What stays of it: the newest lines.
+pub const LOG_KEEP: u64 = 1024 * 1024;
+
+/// Cuts a log over `max` bytes to its newest whole lines, at most `keep`
+/// bytes. In place: nginx keeps the file open and appends to it.
+pub fn trim_file(path: &std::path::Path, max: u64, keep: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > max => {}
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let (newest, _) = crate::logtail::read_from(path, 0, keep);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?
+        .write_all(newest.as_bytes())
+}
+
 /// Clear: empties the file. A file that is not there stays not there.
 pub fn clear_file(path: &std::path::Path) -> std::io::Result<()> {
     match std::fs::OpenOptions::new()
@@ -204,5 +227,25 @@ mod tests {
         let missing = dir.path().join("none.log");
         clear_file(&missing).unwrap();
         assert!(!missing.exists(), "not made");
+    }
+
+    #[test]
+    fn a_big_log_keeps_its_newest_whole_lines() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.log");
+        let body: String = (0..100).map(|i| format!("line {i:04}\n")).collect();
+        std::fs::write(&f, &body).unwrap();
+        // As nginx: open for append all the while.
+        let mut open = std::fs::File::options().append(true).open(&f).unwrap();
+        trim_file(&f, 5000, 25).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), body, "small enough");
+        trim_file(&f, 500, 25).unwrap();
+        open.write_all(b"next\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "line 0098\nline 0099\nnext\n"
+        );
+        trim_file(&dir.path().join("none.log"), 1, 1).unwrap();
     }
 }

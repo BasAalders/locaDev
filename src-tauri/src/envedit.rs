@@ -54,9 +54,9 @@ fn now() -> String {
 #[tauri::command]
 pub async fn env_open(app: AppHandle, name: String) -> Result<EnvOpen, String> {
     let path = folder(app, name).await?;
-    tauri::async_runtime::spawn_blocking(move || open(&path))
+    tauri::async_runtime::spawn_blocking(move || open(&path).map_err(|e| e.to_string()))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /// Saves `text` if `.env` is still as opened (`hash`); returns the new hash.

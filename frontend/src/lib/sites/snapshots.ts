@@ -25,3 +25,9 @@ export function snapshotLabel(s: Snapshot): string {
 	if (s.auto) return 'Before restore (automatic)';
 	return s.label ?? 'No label';
 }
+
+/** What Restore does, for its confirmation: `db` is the site's database now. */
+export function restoreText(s: Snapshot, db: string, when: string): string {
+	const from = s.other_db ? `This snapshot was taken of ${s.db}, but the site now uses ${db}. ` : '';
+	return `${from}${db} goes back to ${when}. Everything in ${s.other_db ? db : 'it'} now is replaced.`;
+}

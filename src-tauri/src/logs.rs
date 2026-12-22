@@ -1,9 +1,9 @@
 //! The details page's Logs card (M7 design, feature 8): tail, clear and open
 //! a site's logs. The window names a source; `log_path` turns it into a file.
 
-use crate::commands::{OutputChunk, read_sites};
+use crate::commands::read_sites;
 use locadev_core::logs::{clear_file, log_path};
-use locadev_core::logtail::read_from;
+use locadev_core::logtail::{Marked, read_marked};
 use std::path::PathBuf;
 use tauri::AppHandle;
 
@@ -15,21 +15,20 @@ async fn path_of(app: AppHandle, name: String, source: String) -> Result<PathBuf
     .await
 }
 
-/// The log from `offset` on (whole lines; at most 64 KB at a time).
+/// The log from `offset` on (whole lines; at most 64 KB at a time). `mark`
+/// is the last answer's: a file replaced since is read from its start.
 #[tauri::command]
 pub async fn site_log(
     app: AppHandle,
     name: String,
     source: String,
     offset: u64,
-) -> Result<OutputChunk, String> {
+    mark: String,
+) -> Result<Marked, String> {
     let path = path_of(app, name, source).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let (text, offset) = read_from(&path, offset, 64 * 1024);
-        OutputChunk { text, offset }
-    })
-    .await
-    .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || read_marked(&path, offset, &mark, 64 * 1024))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Clear: empties the log file.

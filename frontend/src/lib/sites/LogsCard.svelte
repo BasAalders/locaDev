@@ -14,8 +14,8 @@
 	import Skeleton from 'family-ui/ui/Skeleton.svelte';
 	import { toast } from 'family-ui/stores/toast';
 	import { clearSiteLog, openSiteLog, siteLog, type SiteDetails } from '$lib/api';
-	import { appendCapped, latest } from './details';
-	import { filterLines } from './logs';
+	import { latest } from './details';
+	import { filterLines, nextLines } from './logs';
 	import { errorMessage } from './sites';
 
 	interface Props {
@@ -26,6 +26,7 @@
 	let source = $state(untrack(() => site.logs[0]?.id ?? ''));
 	let lines = $state<string[]>([]);
 	let offset = 0;
+	let mark = '';
 	let loaded = $state(false);
 	let error = $state<string | null>(null);
 	let query = $state('');
@@ -51,6 +52,7 @@
 		current.start();
 		lines = [];
 		offset = 0;
+		mark = '';
 		loaded = false;
 		error = null;
 		void read();
@@ -73,13 +75,12 @@
 		reading = true;
 		const t = current.peek();
 		try {
-			const c = await siteLog(site.name, source, offset);
+			const c = await siteLog(site.name, source, offset, mark);
 			if (!current.isCurrent(t)) return;
-			// The file was cleared or replaced: read from its start again.
-			if (c.offset < offset) lines = [];
 			offset = c.offset;
+			mark = c.mark;
 			const follow = atBottom();
-			lines = appendCapped(lines, c.text);
+			lines = nextLines(lines, c);
 			loaded = true;
 			error = null;
 			if (follow) {
@@ -114,9 +115,8 @@
 	}
 
 	onMount(() => {
-		const timer = setInterval(() => {
-			if (!error) void read();
-		}, 1500);
+		// After an error too: a log that was locked for a moment comes back.
+		const timer = setInterval(() => void read(), 1500);
 		return () => clearInterval(timer);
 	});
 </script>

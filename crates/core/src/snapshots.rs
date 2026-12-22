@@ -77,14 +77,19 @@ pub fn stamp(secs: u64) -> String {
     )
 }
 
+/// The database name as a snapshot's file name has it.
+fn file_db(db: &str) -> String {
+    match clean_label(db) {
+        d if d.is_empty() => "db".to_string(),
+        d => d,
+    }
+}
+
 /// `<db>-<stamp>[-<label>].sql`. The database name comes from the site's
 /// `.env` or `wp-config.php`, so it is cleaned like a label for the file
 /// name (`db` when nothing is left); MariaDB still gets the real name.
 pub fn file_name(db: &str, stamp: &str, label: &str) -> String {
-    let db = match clean_label(db) {
-        d if d.is_empty() => "db".to_string(),
-        d => d,
-    };
+    let db = file_db(db);
     match clean_label(label) {
         l if l.is_empty() => format!("{db}-{stamp}.sql"),
         l => format!("{db}-{stamp}-{l}.sql"),
@@ -141,6 +146,45 @@ pub fn list(dir: &Path) -> Vec<Snapshot> {
         .collect();
     out.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| a.file.cmp(&b.file)));
     out
+}
+
+/// How many automatic snapshots a site keeps.
+pub const KEEP_AUTO: usize = 5;
+
+/// Deletes all but the newest [`KEEP_AUTO`] automatic snapshots. The
+/// owner's own snapshots and `keep` (the one just restored) always stay.
+pub fn prune_auto(dir: &Path, keep: &str) {
+    for s in list(dir).iter().filter(|s| s.auto).skip(KEEP_AUTO) {
+        if s.file != keep {
+            let _ = std::fs::remove_file(dir.join(&s.file));
+        }
+    }
+}
+
+/// The label for a snapshot the owner takes. `before-restore` marks the
+/// automatic ones, which are pruned, so an owner's gets a `my-` in front.
+pub fn owner_label(label: &str) -> String {
+    if clean_label(label) == AUTO_LABEL {
+        format!("my-{AUTO_LABEL}")
+    } else {
+        label.to_string()
+    }
+}
+
+/// Refuses a restore into another database than the window showed (`.env`
+/// changed since), before anything is touched.
+pub fn check_target(shown: &str, now: &str) -> Result<(), String> {
+    if shown == now {
+        return Ok(());
+    }
+    Err(format!(
+        "Nothing was changed: the site now uses the database {now}, not {shown}. Check it and restore again."
+    ))
+}
+
+/// Whether a snapshot was taken of another database than `db`.
+pub fn from_other_db(s: &Snapshot, db: &str) -> bool {
+    s.db != file_db(db)
 }
 
 /// What Restore does, in order: the automatic snapshot comes first, so a
@@ -527,5 +571,47 @@ mod tests {
                 "SHOW DATABASES"
             ]
         );
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_automatic_snapshots_and_every_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let auto = |h: u32| format!("shop-20261221-{h:02}0000-before-restore.sql");
+        for h in 1..=8 {
+            std::fs::write(dir.path().join(auto(h)), "").unwrap();
+        }
+        let mine = "shop-20250101-000000-mine.sql";
+        std::fs::write(dir.path().join(mine), "").unwrap();
+        prune_auto(dir.path(), &auto(1));
+        let mut left: Vec<_> = list(dir.path()).into_iter().map(|s| s.file).collect();
+        left.sort();
+        let mut want = vec![mine.to_string(), auto(1)];
+        want.extend((4..=8).map(auto));
+        assert_eq!(left, want);
+    }
+
+    #[test]
+    fn an_owners_snapshot_is_never_taken_for_an_automatic_one() {
+        for l in ["before-restore", " Before restore! "] {
+            let f = file_name("shop", "20261221-130509", &owner_label(l));
+            assert!(!parse(&f, 0).unwrap().auto, "{f}");
+        }
+        assert_eq!(owner_label("Before seed"), "Before seed");
+    }
+
+    #[test]
+    fn a_restore_into_another_database_than_shown_is_refused() {
+        assert!(check_target("shop", "shop").is_ok());
+        let e = check_target("shop", "shop_new").unwrap_err();
+        assert!(e.starts_with("Nothing was changed"), "{e}");
+        assert!(e.contains("shop_new"), "{e}");
+    }
+
+    #[test]
+    fn a_snapshot_of_another_database_is_known() {
+        let s = parse("my-shop-20261221-130509.sql", 0).unwrap();
+        assert!(from_other_db(&s, "blog"));
+        // The file name holds the cleaned name.
+        assert!(!from_other_db(&s, "My.Shop"));
     }
 }

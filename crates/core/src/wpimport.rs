@@ -18,7 +18,8 @@ pub struct SqlScan {
     pub siteurl: Option<String>,
 }
 
-/// The table name after `` CREATE TABLE [IF NOT EXISTS] ` `` or `` INSERT INTO ` ``.
+/// The table name after `CREATE TABLE [IF NOT EXISTS]` or `INSERT INTO`: in
+/// backticks, in double quotes, or bare.
 fn table_after<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
     let rest = line.trim_start().strip_prefix(keyword)?;
     let rest = rest.trim_start();
@@ -26,8 +27,15 @@ fn table_after<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
         .strip_prefix("IF NOT EXISTS")
         .unwrap_or(rest)
         .trim_start();
-    let rest = rest.strip_prefix('`')?;
-    rest.split('`').next()
+    for quote in ['`', '"'] {
+        if let Some(name) = rest.strip_prefix(quote) {
+            return name.split(quote).next();
+        }
+    }
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
 }
 
 /// The SQL string after `'<name>'` and a comma in `text`, unescaped.
@@ -600,5 +608,19 @@ INSERT INTO `wpx_options` (`option_id`, `option_name`, `option_value`, `autoload
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn scan_reads_table_names_in_double_quotes_or_none() {
+        for q in ["\"", ""] {
+            let sql = format!(
+                "CREATE TABLE {q}wpx_options{q} (option_id int);\nINSERT INTO {q}wpx_options{q} VALUES (1,'siteurl','https://a.nl','yes'),(2,'home','https://a.nl','yes');\n"
+            );
+            let s = scan_sql(sql.as_bytes()).unwrap();
+            assert_eq!(s.prefix.as_deref(), Some("wpx_"), "{sql}");
+            assert_eq!(s.siteurl.as_deref(), Some("https://a.nl"));
+        }
+        let s = scan_sql("CREATE TABLE IF NOT EXISTS wp_options(id int);\n".as_bytes()).unwrap();
+        assert_eq!(s.prefix.as_deref(), Some("wp_"));
     }
 }

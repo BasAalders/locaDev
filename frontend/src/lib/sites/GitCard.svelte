@@ -76,6 +76,9 @@
 			</div>
 		</div>
 		<div class="card-body stack-14">
+			{#if error}
+				<p class="small muted count" role="status">Git's status didn't refresh, so this may be out of date: {error}</p>
+			{/if}
 			<p class="branch">
 				<GitBranch size={14} aria-hidden="true" />
 				<span class="mono">{s.branch ?? 'detached HEAD'}</span>

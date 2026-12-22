@@ -65,6 +65,13 @@ impl Commands {
         }
     }
 
+    /// A site that was turned off (or removed) stops its command too.
+    pub fn after_switch<E>(&self, site: &str, on: bool, r: &Result<(), E>) {
+        if !on && r.is_ok() {
+            self.stop(site);
+        }
+    }
+
     pub fn finish(&self, site: &str, r: Result<(), RunError>) {
         if let Some(e) = self.0.lock().unwrap().get_mut(site) {
             e.view.running = false;
@@ -200,5 +207,18 @@ mod tests {
         c.begin("shop", "npm run build").unwrap();
         c.finish("shop", Err(RunError::Failed("exit code: 1".into())));
         assert_eq!(c.view("shop").unwrap().ok, Some(false));
+    }
+
+    #[test]
+    fn turning_a_site_off_stops_its_command() {
+        let c = Commands::default();
+        let shop = c.begin("shop", "npm run build").unwrap();
+        let blog = c.begin("blog", "npm run build").unwrap();
+        c.after_switch("shop", true, &Ok::<_, String>(()));
+        c.after_switch("shop", false, &Err("nginx refused".to_string()));
+        assert!(!shop.load(Ordering::SeqCst), "still on");
+        c.after_switch("shop", false, &Ok::<_, String>(()));
+        assert!(shop.load(Ordering::SeqCst));
+        assert!(!blog.load(Ordering::SeqCst), "another site's");
     }
 }

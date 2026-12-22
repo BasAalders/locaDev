@@ -22,7 +22,7 @@
 		type Snapshot,
 		type SnapView
 	} from '$lib/api';
-	import { sizeText, snapshotLabel, stampDate } from './snapshots';
+	import { restoreText, sizeText, snapshotLabel, stampDate } from './snapshots';
 	import { errorMessage } from './sites';
 
 	let { name }: { name: string } = $props();
@@ -65,12 +65,13 @@
 
 	async function restore() {
 		const s = restoring;
-		if (!s) return;
+		const db = v?.db;
+		if (!s || !db) return;
 		restoring = null;
 		working = 'restore';
 		try {
-			const note = await snapshotRestore(name, s.file);
-			toast('ok', `${v?.db ?? s.db} is back to ${when(s)}`, note ?? 'The data before it is in the "Before restore" snapshot.');
+			const note = await snapshotRestore(name, s.file, db);
+			toast('ok', `${db} is back to ${when(s)}`, note ?? 'The data before it is in the "Before restore" snapshot.');
 		} catch (err) {
 			toast('bad', 'The restore did not finish', errorMessage(err));
 		}
@@ -142,6 +143,7 @@
 							<div class="what">
 								<span class="when">{when(s)}</span>
 								{#if s.auto}<Badge tone="info">{snapshotLabel(s)}</Badge>{:else}<span class="label" class:none={!s.label}>{snapshotLabel(s)}</span>{/if}
+								{#if s.other_db}<Badge tone="warn">{s.db}</Badge>{/if}
 							</div>
 							<span class="size faint">{sizeText(s.size)}</span>
 							<div class="acts">
@@ -157,10 +159,10 @@
 {/if}
 
 <Modal open={!!restoring} title="Restore this snapshot?" onclose={() => (restoring = null)}>
-	{#if restoring}
+	{#if restoring && v?.db}
 		<p>
-			<code>{restoring.db}</code> goes back to {when(restoring)}. Everything in it now is replaced. locaDev takes a
-			"Before restore" snapshot first, so you can undo this.
+			{restoreText(restoring, v.db, when(restoring))} locaDev takes a "Before restore" snapshot first, so you can
+			undo this. It keeps the newest five of those.
 		</p>
 	{/if}
 	{#snippet footer()}

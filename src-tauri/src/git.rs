@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
@@ -29,8 +30,8 @@ pub struct GitRun {
     pub output: String,
 }
 
-/// Runs `git args…` with no prompts, to the end or `timeout`.
-fn git(args: &[OsString], timeout: Duration) -> Result<GitRun, String> {
+/// Starts `git args…` with no prompts.
+fn start(args: &[OsString]) -> std::io::Result<Child> {
     let mut cmd = Command::new("git");
     cmd.args(args)
         // Never wait on a password prompt; never take the index lock for a read.
@@ -39,9 +40,19 @@ fn git(args: &[OsString], timeout: Duration) -> Result<GitRun, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = quiet(&mut cmd)
-        .spawn()
-        .map_err(|e| format!("git did not start: {e}"))?;
+    quiet(&mut cmd).spawn()
+}
+
+/// Runs `git args…` with no prompts, to the end or `timeout`.
+fn git(args: &[OsString], timeout: Duration) -> Result<GitRun, String> {
+    finish(
+        start(args).map_err(|e| format!("git did not start: {e}"))?,
+        timeout,
+    )
+}
+
+/// Waits for git to end, or stops it after `timeout`.
+fn finish(mut child: Child, timeout: Duration) -> Result<GitRun, String> {
     let reader = |r: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -79,13 +90,51 @@ fn git(args: &[OsString], timeout: Duration) -> Result<GitRun, String> {
     })
 }
 
-/// The folder's status, or `None` when it is not a repo or git is missing.
-pub fn status_of(folder: &Path) -> Option<GitStatus> {
+/// The folder's status; `Ok(None)` when it is not a repo or git is missing,
+/// `Err` when git could not read it (so the window can say so).
+pub fn read_status(folder: &Path) -> Result<Option<GitStatus>, String> {
     if !is_repo(folder) {
-        return None;
+        return Ok(None);
     }
-    let run = git(&status_args(folder), Duration::from_secs(10)).ok()?;
-    run.ok.then(|| parse_status(&run.output))
+    let child = match start(&status_args(folder)) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("git did not start: {e}")),
+    };
+    let run = finish(child, Duration::from_secs(10))?;
+    if run.ok {
+        Ok(Some(parse_status(&run.output)))
+    } else {
+        Err(run.output.trim().to_string())
+    }
+}
+
+/// How many sites the overview asks git about at the same time.
+const AT_ONCE: usize = 4;
+
+/// The brief of every folder that is a repo git can read, a few at a time,
+/// so one slow folder does not hold up all the others.
+fn overview(folders: Vec<(String, PathBuf)>) -> BTreeMap<String, GitBrief> {
+    let todo = Mutex::new(folders.into_iter());
+    let done = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                loop {
+                    let next = todo.lock().unwrap().next();
+                    let Some((name, path)) = next else { break };
+                    if let Ok(Some(s)) = read_status(&path) {
+                        let brief = GitBrief {
+                            branch: s.branch,
+                            changed: s.changed,
+                        };
+                        done.lock().unwrap().insert(name, brief);
+                    }
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap()
 }
 
 fn folder_of(
@@ -111,32 +160,17 @@ pub async fn git_overview(app: AppHandle) -> BTreeMap<String, GitBrief> {
             .collect()
     })
     .await;
-    tauri::async_runtime::spawn_blocking(move || {
-        folders
-            .into_iter()
-            .filter_map(|(name, path)| {
-                status_of(&path).map(|s| {
-                    (
-                        name,
-                        GitBrief {
-                            branch: s.branch,
-                            changed: s.changed,
-                        },
-                    )
-                })
-            })
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
+    tauri::async_runtime::spawn_blocking(move || overview(folders))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
 pub async fn git_status(app: AppHandle, name: String) -> Result<Option<GitStatus>, String> {
     let path = read_sites(app, move |_, sites| folder_of(sites, &name)).await?;
-    tauri::async_runtime::spawn_blocking(move || status_of(&path))
+    tauri::async_runtime::spawn_blocking(move || read_status(&path))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /// `git pull --ff-only` in the site's folder.
@@ -171,7 +205,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
-        assert_eq!(status_of(p), None);
+        assert_eq!(read_status(p), Ok(None));
         let ok = Command::new("git")
             .args(["init", "-q", "-b", "work"])
             .current_dir(p)
@@ -179,11 +213,18 @@ mod tests {
             .unwrap();
         assert!(ok.success());
         std::fs::write(p.join("a b.txt"), "x").unwrap();
-        let s = status_of(p).unwrap();
+        let s = read_status(p).unwrap().unwrap();
         assert_eq!(s.branch.as_deref(), Some("work"));
         assert!(s.no_commits);
         assert_eq!(s.changed, 1);
         assert_eq!(s.files[0].path, "a b.txt");
+        // The overview has every repo, and only repos.
+        let other = tempfile::tempdir().unwrap();
+        let mut folders: Vec<_> = (0..9).map(|i| (format!("s{i}"), p.to_path_buf())).collect();
+        folders.push(("plain".into(), other.path().to_path_buf()));
+        let all = overview(folders);
+        assert_eq!(all.len(), 9);
+        assert_eq!(all["s8"].branch.as_deref(), Some("work"));
     }
 
     #[test]
@@ -195,5 +236,17 @@ mod tests {
         let r = git(&pull_args(dir.path()), Duration::from_secs(10)).unwrap();
         assert!(!r.ok);
         assert!(r.output.contains("not a git repository"), "{}", r.output);
+    }
+
+    #[test]
+    fn a_repo_git_cannot_read_is_an_error_not_no_repo() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_status(dir.path()), Ok(None));
+        std::fs::write(dir.path().join(".git"), "gitdir: nowhere\n").unwrap();
+        let e = read_status(dir.path()).unwrap_err();
+        assert!(e.contains("not a git repository"), "{e}");
     }
 }
