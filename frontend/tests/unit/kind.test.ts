@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KIND_LABEL, detailRows, kindOptions } from '$lib/sites/kind';
+import { KIND_LABEL, detailRows, kindOptions, dumpsHint } from '$lib/sites/kind';
 import { canShare } from '$lib/sites/share';
 
 describe('detailRows', () => {
@@ -70,5 +70,14 @@ describe('canShare', () => {
 		expect(canShare({ share: null, kind: 'wordpress' }, false)).toBe(false);
 		expect(canShare({ share: null, kind: 'php' }, false)).toBe(true);
 		expect(canShare({ share: null, kind: 'proxy' }, false)).toBe(false);
+	});
+});
+
+describe('dumpsHint', () => {
+	it('says when dumps work, except on Laravel', () => {
+		expect(dumpsHint('laravel')).toBeNull();
+		for (const k of ['php', 'wordpress'] as const) {
+			expect(dumpsHint(k)).toBe('Works when the project uses symfony/var-dumper (Laravel does).');
+		}
 	});
 });

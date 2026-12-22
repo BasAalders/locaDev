@@ -43,3 +43,8 @@ export function detailRows(
 				: null
 	};
 }
+
+/** The line under "Send dumps to locaDev": Laravel always has VarDumper. */
+export function dumpsHint(kind: SiteKind): string | null {
+	return kind === 'laravel' ? null : 'Works when the project uses symfony/var-dumper (Laravel does).';
+}

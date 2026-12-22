@@ -644,12 +644,11 @@ exit 1
     /// own command, the dump server starts from its spec, a PHP script's
     /// `dump()` arrives in dumps.jsonl. Needs php, composer and the network:
     /// `cargo test -p locadev --lib real_dump_round_trip -- --ignored`.
-    #[test]
-    #[ignore]
-    fn real_dump_round_trip() {
+    /// PHP 8.3 from the system and VarDumper installed with the app's own
+    /// Composer command (needs php, composer and the network or its cache).
+    fn real_dumps_setup() -> (tempfile::TempDir, RealEffects) {
         use locadev_core::dumps;
-        let _ports = ports_lock();
-        let (_d, mut fx) = fake_nginx("exit 0");
+        let (d, fx) = fake_nginx("exit 0");
         let ext = "/usr/lib/php/20230831";
         let php = fx.dirs.php("8.3");
         std::fs::create_dir_all(&php).unwrap();
@@ -684,6 +683,15 @@ exit 1
         let r = locadev_core::spawn::run_to_end(&spec, &never);
         assert!(r.is_ok(), "{}", std::fs::read_to_string(&spec.log).unwrap());
         assert!(dumps::ready(&fx.dirs));
+        (d, fx)
+    }
+
+    #[test]
+    #[ignore]
+    fn real_dump_round_trip() {
+        use locadev_core::dumps;
+        let _ports = ports_lock();
+        let (_d, mut fx) = real_dumps_setup();
 
         fx.start_service(Service::Dumps).unwrap();
         let client = fx.dirs.root.join("client.php");
@@ -725,6 +733,87 @@ exit 1
         assert!(!got[0].html.contains("<script"), "scripts dropped");
         assert_eq!(got[0].file, client.to_string_lossy());
         assert_eq!(got[0].line, 1);
+    }
+
+    /// A web page can POST to 127.0.0.1:9912. The dump server drops an
+    /// HTTP request, a header line, a line cut at the cap, and stops
+    /// appending while dumps.jsonl is over 20 MB; a real dump() arrives.
+    /// `cargo test -p locadev --lib real_dump_server_refuses_http -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_dump_server_refuses_http() {
+        use locadev_core::dumps;
+        use std::io::Write;
+        let _ports = ports_lock();
+        let (_d, mut fx) = real_dumps_setup();
+        let autoload = format!("{}/vendor/autoload.php", dumps::dir(&fx.dirs).display());
+        let script = fx.dirs.root.join("script.php");
+        let php = |code: &str| {
+            let f = &script;
+            std::fs::write(f, format!("<?php require '{autoload}'; {code}")).unwrap();
+            let out = Command::new("php")
+                .arg(f)
+                .env("VAR_DUMPER_FORMAT", "server")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // A real payload, as VarDumper's client sends it.
+        let planted = php(
+            "echo base64_encode(serialize([(new Symfony\\Component\\VarDumper\\Cloner\\VarCloner)->cloneVar('planted'), ['timestamp' => 1.0]]));",
+        );
+        assert!(planted.len() > 20, "{planted}");
+        let log = dumps::log_file(&fx.dirs);
+        fx.start_service(Service::Dumps).unwrap();
+        let send = |bytes: &[u8]| {
+            let mut c = std::net::TcpStream::connect("127.0.0.1:9912").unwrap();
+            let _ = c.write_all(bytes);
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let body = format!("{planted}\n");
+        send(
+            format!(
+                "POST / HTTP/1.1\r\nHost: 127.0.0.1:9912\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        send(format!("Host: 127.0.0.1:9912\n{body}").as_bytes());
+        let mut long = vec![b'A'; 9 << 20];
+        long.push(b'\n');
+        long.extend_from_slice(body.as_bytes());
+        send(&long);
+        assert!(
+            dumps::load(&log, &[]).unwrap_or_default().is_empty(),
+            "a planted dump was written"
+        );
+
+        assert_eq!(php("dump(['hello' => 'locaDev']); echo 'sent';"), "sent");
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            got = dumps::load(&log, &[]).unwrap_or_default();
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            got.len(),
+            1,
+            "{:?}",
+            last_lines(&fx.dirs.logs().join("dumps.log"), 5)
+        );
+        assert!(got[0].html.contains("locaDev"));
+
+        // Over 20 MB: nothing more is appended.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        f.write_all(&vec![b' '; 21 << 20]).unwrap();
+        drop(f);
+        let size = std::fs::metadata(&log).unwrap().len();
+        assert_eq!(php("dump('more'); echo 'sent';"), "sent");
+        std::thread::sleep(Duration::from_millis(500));
+        fx.stop_service(Service::Dumps).unwrap();
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), size);
     }
 
     #[test]

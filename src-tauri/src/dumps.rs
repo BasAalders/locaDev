@@ -86,6 +86,9 @@ pub async fn set_site_dumps(app: AppHandle, name: String, on: bool) -> Result<()
     .await
 }
 
+/// The last read of dumps.jsonl: the page polls, the file rarely changes.
+static CACHE: std::sync::Mutex<Option<dumps::Cache>> = std::sync::Mutex::new(None);
+
 /// The Dumps page: the last dumps, newest first.
 #[tauri::command]
 pub async fn dumps_list(app: AppHandle) -> Result<Vec<Dump>, String> {
@@ -100,7 +103,11 @@ pub async fn dumps_list(app: AppHandle) -> Result<Vec<Dump>, String> {
     })
     .await;
     tauri::async_runtime::spawn_blocking(move || {
-        dumps::load(&file, &sites).map_err(|e| format!("could not read the dumps: {e}"))
+        let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        cache
+            .get_or_insert_with(dumps::Cache::default)
+            .load(&file, &sites)
+            .map_err(|e| format!("could not read the dumps: {e}"))
     })
     .await
     .map_err(|e| e.to_string())?

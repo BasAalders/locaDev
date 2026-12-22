@@ -160,6 +160,35 @@ pub fn load(file: &Path, sites: &[(String, PathBuf)]) -> std::io::Result<Vec<Dum
     Ok(read(&text, sites))
 }
 
+/// The last [`load`], kept while the file's size and time stay the same,
+/// so the Dumps page's poll doesn't read the file again for nothing.
+#[derive(Default)]
+pub struct Cache {
+    stamp: Option<(u64, std::time::SystemTime)>,
+    sites: Vec<(String, PathBuf)>,
+    dumps: Vec<Dump>,
+}
+
+impl Cache {
+    pub fn load(&mut self, file: &Path, sites: &[(String, PathBuf)]) -> std::io::Result<Vec<Dump>> {
+        let stamp = || {
+            std::fs::metadata(file)
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)))
+        };
+        let now = stamp();
+        if now.is_some() && now == self.stamp && self.sites == sites {
+            return Ok(self.dumps.clone());
+        }
+        let dumps = load(file, sites)?;
+        // After load: it may have trimmed the file.
+        self.stamp = stamp();
+        self.sites = sites.to_vec();
+        self.dumps = dumps.clone();
+        Ok(dumps)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +196,33 @@ mod tests {
     fn line(time: f64, file: &str, uri: &str, html: &str) -> String {
         serde_json::json!({"time": time, "file": file, "line": 7, "uri": uri, "html": html})
             .to_string()
+    }
+
+    #[test]
+    fn cache_skips_reading_when_size_and_time_are_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("dumps.jsonl");
+        std::fs::write(&f, line(1.0, "/a.php", "", "one") + "\n").unwrap();
+        let mut cache = Cache::default();
+        let first = cache.load(&f, &sites()).unwrap();
+        assert_eq!(first[0].html, "one");
+        // Same size, same time: not read again.
+        let when = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::fs::write(&f, line(1.0, "/a.php", "", "two") + "\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        assert_eq!(cache.load(&f, &sites()).unwrap()[0].html, "one");
+        // A new dump changes the size.
+        let more = line(1.0, "/a.php", "", "two") + "\n" + &line(2.0, "/a.php", "", "three") + "\n";
+        std::fs::write(&f, more).unwrap();
+        assert_eq!(cache.load(&f, &sites()).unwrap()[0].html, "three");
+        // Cleared or gone: empty.
+        std::fs::remove_file(&f).unwrap();
+        assert!(cache.load(&f, &sites()).unwrap().is_empty());
     }
 
     fn sites() -> Vec<(String, PathBuf)> {

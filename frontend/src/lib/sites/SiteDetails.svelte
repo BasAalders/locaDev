@@ -38,7 +38,7 @@
 		type SiteDetails,
 		type SiteKind
 	} from '$lib/api';
-	import { detailRows, kindOptions } from '$lib/sites/kind';
+	import { detailRows, dumpsHint, kindOptions } from '$lib/sites/kind';
 	import { appendCapped, latest, mergeAll, stateWord, tabId, tabs } from '$lib/sites/details';
 	import { errorMessage } from '$lib/sites/sites';
 	import EnvSwitchCard from '$lib/sites/EnvSwitchCard.svelte';
@@ -589,6 +589,7 @@
 									{#if changing === 'dumps'}<span class="faint small">{d.dumps ? 'Saving…' : 'Getting dumps ready…'}</span>{/if}
 								</label>
 								<p class="muted small note">dump() and dd() show on the <a href="/dumps">Dumps</a> page instead of in the page.</p>
+								{#if dumpsHint(d.kind)}<p class="muted small note">{dumpsHint(d.kind)}</p>{/if}
 							</div>
 						</dd>
 					{/if}
