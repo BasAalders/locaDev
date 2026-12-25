@@ -2061,6 +2061,7 @@ name = "locadev-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "mysql",
  "qrcode",
  "rand 0.9.5",

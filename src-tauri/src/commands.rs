@@ -655,6 +655,7 @@ pub async fn install_deps(app: AppHandle, name: String, which: Install) -> Resul
             .site(&name)
             .ok_or("there is no such site")?
             .clone();
+        sites.check_unlocked(&name)?;
         crate::install::begin(&state.installs, &site.name, which)?;
         Ok::<_, String>((sites.dirs.clone(), site))
     })

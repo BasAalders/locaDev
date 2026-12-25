@@ -11,6 +11,8 @@ pub enum Work {
     Php,
     /// Bring in a database, Put the old database back, Fix address.
     Import,
+    /// Backing up or restoring a site.
+    Backup,
 }
 
 impl Work {
@@ -21,6 +23,7 @@ impl Work {
             Work::Update => "locaDev is updating. Try again when it has restarted.",
             Work::Php => "PHP is being installed or changed.",
             Work::Import => "A database is being brought in.",
+            Work::Backup => "A site is being backed up or restored.",
         }
     }
 }

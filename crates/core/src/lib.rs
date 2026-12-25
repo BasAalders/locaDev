@@ -42,6 +42,7 @@ pub mod setup;
 pub mod share;
 pub mod shims;
 pub mod shortcuts;
+pub mod sitebackup;
 pub mod sitecmd;
 pub mod sites;
 pub mod snapshots;

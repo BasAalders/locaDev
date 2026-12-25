@@ -45,6 +45,7 @@
 	import CommandsCard from '$lib/sites/CommandsCard.svelte';
 	import EnvEditor from '$lib/sites/EnvEditor.svelte';
 	import GitCard from '$lib/sites/GitCard.svelte';
+	import BackupsCard from '$lib/sites/BackupsCard.svelte';
 	import SnapshotsCard from '$lib/sites/SnapshotsCard.svelte';
 	import SharePanel from '$lib/sites/SharePanel.svelte';
 	import WordPressCard from '$lib/sites/WordPressCard.svelte';
@@ -171,6 +172,7 @@
 			envSwitch: !!rows?.envSwitch,
 			wordpress: !!d?.wordpress,
 			commands: d?.kind !== 'proxy',
+			backups: !!d && d.kind !== 'proxy',
 			git: gitRepo && d?.kind !== 'proxy',
 			snapshots: hasDb && d?.kind !== 'proxy',
 			logs: !!d?.logs?.length
@@ -669,8 +671,9 @@
 		{/if}
 
 		{#if d.kind !== 'proxy'}
-			<!-- A Proxy has no project: no Commands, Git or Snapshots. -->
+			<!-- A Proxy has no project: no Commands, Backups, Git or Snapshots. -->
 			<div id="sec-commands">{#key d.name}<CommandsCard site={d} onchange={() => void load()} />{/key}</div>
+			<div id="sec-backups">{#key d.name}<BackupsCard name={d.name} onchange={() => void load()} />{/key}</div>
 			<div id="sec-git">{#key d.name}<GitCard name={d.name} onrepo={(yes) => (gitRepo = yes)} />{/key}</div>
 			{#if hasDb}
 				<div id="sec-snapshots">{#key d.name}<SnapshotsCard name={d.name} />{/key}</div>

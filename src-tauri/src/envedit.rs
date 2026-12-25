@@ -38,6 +38,7 @@ async fn folder(app: AppHandle, name: String) -> Result<PathBuf, String> {
     read_sites(app, move |_, sites| {
         let site = sites.cfg.site(&name).ok_or("there is no such site")?;
         editable(site.kind())?;
+        sites.check_unlocked(&name)?;
         Ok(site.path.clone())
     })
     .await

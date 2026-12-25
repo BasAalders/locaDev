@@ -21,6 +21,7 @@ mod proxy;
 mod setup;
 mod share;
 mod shortcuts;
+mod sitebackups;
 mod sitecmds;
 mod snapshots;
 mod sys;
@@ -152,6 +153,7 @@ pub fn run() {
                 tray::show_window(app.handle());
             }
             update::start_checks(app.handle().clone());
+            sitebackups::start_cleanup(app.handle().clone(), dirs.clone());
             // nginx serves the off pages while the app runs (after the first
             // setup; tools a later update adds don't hold it back).
             if !locadev_core::setup::first_run(&locadev_core::setup::missing_parts(&dirs, &php)) {
@@ -213,6 +215,12 @@ pub fn run() {
             snapshots::snapshot_take,
             snapshots::snapshot_restore,
             snapshots::snapshot_delete,
+            sitebackups::backup_list,
+            sitebackups::backup_take,
+            sitebackups::backup_preview,
+            sitebackups::backup_restore,
+            sitebackups::backup_keep,
+            sitebackups::backup_delete,
             envedit::env_open,
             envedit::env_save,
             envedit::env_create,

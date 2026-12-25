@@ -25,6 +25,16 @@ describe('siteSections', () => {
 			'Output'
 		]);
 	});
+	it('adds Backups before Git', () => {
+		expect(siteSections({ envSwitch: false, backups: true, git: true }).map((s) => s.label)).toEqual([
+			'Overview',
+			'Commands',
+			'Backups',
+			'Git',
+			'Share',
+			'Output'
+		]);
+	});
 	it('adds Logs after Output when the site has logs', () => {
 		expect(siteSections({ envSwitch: false, logs: true }).map((s) => s.label)).toEqual(['Overview', 'Commands', 'Share', 'Output', 'Logs']);
 	});

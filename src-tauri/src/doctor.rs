@@ -21,7 +21,7 @@ fn now_secs() -> i64 {
 
 /// Free bytes on the drive that holds `dir`: the disk with the longest
 /// mount point `dir` is under.
-fn disk_free(dir: &Path) -> Option<u64> {
+pub(crate) fn disk_free(dir: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
     let dir = dir.to_string_lossy().to_ascii_lowercase();
     disks

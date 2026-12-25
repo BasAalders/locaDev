@@ -230,6 +230,44 @@ export const snapshotTake = (name: string, label: string) => invoke<string>('sna
  * Resolves to a note when the automatic snapshot was skipped (no database yet). */
 export const snapshotRestore = (name: string, file: string, db: string) => invoke<string | null>('snapshot_restore', { name, file, db });
 export const snapshotDelete = (name: string, file: string) => invoke<void>('snapshot_delete', { name, file });
+
+// Site backups: files and database together.
+export interface Backup {
+	id: string;
+	label: string | null;
+	/** Seconds since 1970. */
+	created: number;
+	keep: boolean;
+	/** Taken by a restore. */
+	auto: boolean;
+	/** null: files only. */
+	db: string | null;
+	size: number;
+	/** null: kept. */
+	days_left: number | null;
+}
+export interface BackupView {
+	backups: Backup[];
+	busy: boolean;
+}
+export interface BackupPreview {
+	/** Files added since the backup, the first 100. */
+	removed: string[];
+	removed_count: number;
+	db: string | null;
+}
+export interface BackupRestored {
+	written: number;
+	removed: number;
+	notes: string[];
+}
+export const backupList = (name: string) => invoke<BackupView>('backup_list', { name });
+export const backupTake = (name: string, label: string) => invoke<string>('backup_take', { name, label });
+export const backupPreview = (name: string, id: string) => invoke<BackupPreview>('backup_preview', { name, id });
+export const backupRestore = (name: string, id: string) => invoke<BackupRestored>('backup_restore', { name, id });
+export const backupKeep = (name: string, id: string) => invoke<void>('backup_keep', { name, id });
+export const backupDelete = (name: string, id: string) => invoke<void>('backup_delete', { name, id });
+
 export interface EnvOpen {
 	exists: boolean;
 	text: string;

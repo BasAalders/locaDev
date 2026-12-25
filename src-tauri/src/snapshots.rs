@@ -31,7 +31,7 @@ impl SnapJob {
         let mut cur = self.0.lock().unwrap();
         if let Some(other) = cur.as_ref() {
             return Err(format!(
-                "A snapshot of {other} is being taken or restored. Wait until it is done."
+                "A snapshot or backup of {other} is being taken or restored. Wait until it is done."
             ));
         }
         *cur = Some(site.to_string());
@@ -62,12 +62,15 @@ pub struct SnapView {
     pub busy: bool,
 }
 
-fn now() -> String {
-    let secs = std::time::SystemTime::now()
+pub(crate) fn now_secs() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
-    stamp(secs)
+        .unwrap_or(0)
+}
+
+pub(crate) fn now() -> String {
+    stamp(now_secs())
 }
 
 fn mariadb_exe(dirs: &DataDirs, name: &str) -> PathBuf {
@@ -123,18 +126,51 @@ enum Input {
     Text(String),
 }
 
+/// `mariadb-dump` of `db` into the file `out`.
+pub(crate) fn dump_to(dirs: &DataDirs, db: &str, out: &Path) -> Result<(), String> {
+    run(
+        &mariadb_exe(dirs, "mariadb-dump"),
+        &dump_args(db, out),
+        Input::None,
+    )
+}
+
+/// Whether MariaDB has the database `db`.
+pub(crate) fn db_exists(dirs: &DataDirs, db: &str) -> Result<bool, String> {
+    run_output(
+        &mariadb_exe(dirs, "mariadb"),
+        &list_databases_args(),
+        Input::None,
+    )
+    .map(|out| has_database(&out, db))
+}
+
+/// Drops and re-creates `db`.
+fn recreate(dirs: &DataDirs, db: &str) -> Result<(), String> {
+    run(
+        &mariadb_exe(dirs, "mariadb"),
+        &load_args("mysql"),
+        Input::Text(recreate_sql(db)?),
+    )
+}
+
+/// Replaces `db` with the dump in `file`.
+pub(crate) fn load_db(dirs: &DataDirs, db: &str, file: &Path) -> Result<(), String> {
+    recreate(dirs, db)?;
+    run(
+        &mariadb_exe(dirs, "mariadb"),
+        &load_args(db),
+        Input::File(file.to_path_buf()),
+    )
+}
+
 /// Dumps `db` into the site's folder; written to `.part` first, so a failed
 /// dump leaves no snapshot behind. Returns the file name.
 fn dump(dirs: &DataDirs, dir: &Path, db: &str, label: &str) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let name = file_name(db, &now(), label);
     let part = dir.join(format!("{name}.part"));
-    let r = run(
-        &mariadb_exe(dirs, "mariadb-dump"),
-        &dump_args(db, &part),
-        Input::None,
-    )
-    .and_then(|()| {
+    let r = dump_to(dirs, db, &part).and_then(|()| {
         std::fs::rename(&part, dir.join(&name))
             .map_err(|e| format!("cannot save the snapshot: {e}"))
     });
@@ -159,7 +195,7 @@ fn target(
 }
 
 /// Holds MariaDB for `job`, runs it, lets go. The job lock is the caller's.
-async fn with_mariadb<T: Send + 'static>(
+pub(crate) async fn with_mariadb<T: Send + 'static>(
     app: AppHandle,
     job: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -240,16 +276,10 @@ pub async fn snapshot_restore(
         let path = find(&dir, &file)?;
         let client = mariadb_exe(&dirs, "mariadb");
         // When the list can't be read, try the snapshot as before.
-        let exists = run_output(&client, &list_databases_args(), Input::None)
-            .map(|out| has_database(&out, &db))
-            .unwrap_or(true);
+        let exists = db_exists(&dirs, &db).unwrap_or(true);
         let note = restore_with(&path, exists, |step| match step {
             RestoreStep::AutoSnapshot => dump(&dirs, &dir, &db, AUTO_LABEL).map(|_| ()),
-            RestoreStep::Recreate => run(
-                &client,
-                &load_args("mysql"),
-                Input::Text(recreate_sql(&db)?),
-            ),
+            RestoreStep::Recreate => recreate(&dirs, &db),
             RestoreStep::Load(p) => run(&client, &load_args(&db), Input::File(p.clone())),
         })?;
         prune_auto(&dir, &file);
@@ -281,7 +311,7 @@ mod tests {
         assert!(j.running("shop") && !j.running("blog"));
         assert_eq!(
             j.begin("blog").unwrap_err(),
-            "A snapshot of shop is being taken or restored. Wait until it is done."
+            "A snapshot or backup of shop is being taken or restored. Wait until it is done."
         );
         j.end();
         j.begin("blog").unwrap();

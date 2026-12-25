@@ -176,7 +176,11 @@ pub async fn git_status(app: AppHandle, name: String) -> Result<Option<GitStatus
 /// `git pull --ff-only` in the site's folder.
 #[tauri::command]
 pub async fn git_pull(app: AppHandle, name: String) -> Result<GitRun, String> {
-    let path = read_sites(app, move |_, sites| folder_of(sites, &name)).await?;
+    let path = read_sites(app, move |_, sites| {
+        sites.check_unlocked(&name)?;
+        folder_of(sites, &name)
+    })
+    .await?;
     tauri::async_runtime::spawn_blocking(move || git(&pull_args(&path), Duration::from_secs(120)))
         .await
         .map_err(|e| e.to_string())?

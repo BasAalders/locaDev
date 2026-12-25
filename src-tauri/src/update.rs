@@ -401,6 +401,10 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
             Work::Import => {
                 "A database is being brought in. Wait until it is done, then update.".to_string()
             }
+            Work::Backup => {
+                "A site is being backed up or restored. Wait until it is done, then update."
+                    .to_string()
+            }
         })?;
     let st = app.state::<UpdateState>();
     st.busy.store(true, Ordering::SeqCst);

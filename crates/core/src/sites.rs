@@ -149,6 +149,8 @@ pub struct Sites<E: Effects> {
     pub shares: BTreeMap<String, ShareState>,
     /// The last Share attempt's number.
     pub share_attempts: u64,
+    /// Sites being restored: they stay off, and nothing works in their folder.
+    pub locked: BTreeSet<String>,
     pub effects: E,
 }
 
@@ -176,6 +178,7 @@ impl<E: Effects> Sites<E> {
             needs: BTreeMap::new(),
             dev_errors: BTreeMap::new(),
             held: BTreeMap::new(),
+            locked: BTreeSet::new(),
             shares: BTreeMap::new(),
             share_attempts: 0,
             effects,
@@ -575,6 +578,7 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        self.check_unlocked(name)?;
         // A forgotten project is not left pointed at locaDev (design §6.12):
         // if its .env can't be put back, the site stays.
         envswitch::check_restore(&self.dirs, &site).map_err(|e| {
@@ -873,6 +877,16 @@ impl<E: Effects> Sites<E> {
         Ok(())
     }
 
+    /// Refuses work on a site that is being restored.
+    pub fn check_unlocked(&self, name: &str) -> Result<(), String> {
+        if self.locked.contains(name) {
+            return Err(format!(
+                "{name}.bas is being restored. Wait until it is done."
+            ));
+        }
+        Ok(())
+    }
+
     /// Turns a site on or off. Never touches the hosts file.
     pub fn set_on(&mut self, name: &str, on: bool) -> Result<(), SiteError> {
         let Some(site) = self.cfg.site(name).cloned() else {
@@ -880,6 +894,9 @@ impl<E: Effects> Sites<E> {
         };
         if self.on.contains(name) == on {
             return Ok(());
+        }
+        if on {
+            self.check_unlocked(name)?;
         }
         if !on {
             // The link dies before the site's own off steps.
@@ -2907,5 +2924,19 @@ mod tests {
             let len = std::fs::metadata(dir.join(f)).unwrap().len();
             assert!(len > 0 && len <= crate::logs::LOG_KEEP, "{f}: {len}");
         }
+    }
+
+    #[test]
+    fn a_site_being_restored_stays_off_and_is_not_removed() {
+        let mut t = setup();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.locked.insert("shop".into());
+        let e = t.sites.set_on("shop", true).unwrap_err().to_string();
+        assert!(e.contains("being restored"), "{e}");
+        assert!(!t.sites.on.contains("shop"));
+        assert!(t.sites.remove("shop").is_err());
+        assert!(t.sites.cfg.site("shop").is_some());
+        t.sites.locked.clear();
+        t.sites.set_on("shop", true).unwrap();
     }
 }

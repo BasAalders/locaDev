@@ -66,7 +66,7 @@ pub fn look_inside(folder: &Path, added: &[PathBuf]) -> Result<Inside, String> {
 }
 
 /// Windows paths: case does not matter, a trailing slash does not matter.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         p.to_string_lossy()
             .trim_end_matches(['\\', '/'])

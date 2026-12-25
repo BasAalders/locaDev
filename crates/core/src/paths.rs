@@ -53,6 +53,10 @@ impl DataDirs {
     pub fn snapshots(&self, site: &str) -> PathBuf {
         self.root.join("snapshots").join(site)
     }
+    /// `site-backups\<site>\`: files and database together, for a week.
+    pub fn site_backups(&self) -> PathBuf {
+        self.root.join("site-backups")
+    }
     /// `proxies\<site>`: a Proxy site's own empty folder (it has no project).
     pub fn proxies(&self) -> PathBuf {
         self.root.join("proxies")

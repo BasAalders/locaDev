@@ -125,6 +125,7 @@ pub async fn run_site_command(
     let site = name.clone();
     let (spec, cancel, label) = read_sites(app, move |state, sites| {
         let site = sites.cfg.site(&name).ok_or("there is no such site")?;
+        sites.check_unlocked(&name)?;
         let base_path = std::env::var_os("PATH").unwrap_or_default();
         let spec = command_spec(&sites.dirs, site, &command, &base_path)?;
         let label = command.label();
