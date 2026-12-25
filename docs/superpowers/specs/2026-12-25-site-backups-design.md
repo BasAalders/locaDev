@@ -23,9 +23,18 @@ Before something risky (an update, an experiment) the owner wants to save a whol
 
 - The database put back is the one the backup was made of. The "before restore" backup saves that same database first.
 - A backup of another folder than the site's now is refused.
-- The whole zip is read and checked before anything in the project changes. Nothing is written through a link.
+- Everything is checked and unpacked (in `.locadev-restore` in the project) before anything changes. Nothing is written through a link.
+- A file is only replaced or removed when the "before restore" backup has exactly that content; otherwise nothing changes and the owner tries again.
+- A folder the backup did save (a `vendor` from before there was a `composer.json`) goes back whole.
+- What the `.env` switch keeps goes with the `.env`.
+- A restore that stops halfway, also by a crash, leaves the site off and says on the card which backup has the site as it was. Quit waits for a running backup or restore.
+- Sites inside this site's folder must be off, and are locked too. An install or a Git pull must be done first.
 - While a restore runs the site can't be turned on, removed, or run a command. One backup, restore or snapshot at a time; not during an update, a new site or a database import.
 - Proxy sites have no project, so no backups.
+
+## Known limit
+
+"Back up now" doesn't turn the site off, so a SQLite database in the project that is being written to at that moment can be saved half-written. Turn the site off first to be sure.
 
 ## Non-goals
 

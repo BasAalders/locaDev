@@ -2,6 +2,7 @@
 //! everything off, Quit. Closing the window only hides it.
 
 use crate::AppState;
+use locadev_core::gate::Work;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -171,6 +172,15 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => show_window(app),
         "quit" => {
+            // Half a restore must not be left behind.
+            if app.state::<AppState>().gate.current() == Some(Work::Backup) {
+                show_window(app);
+                let _ = app.emit(
+                    "site-error",
+                    "A site is being backed up or restored. Quit when it is done.",
+                );
+                return;
+            }
             // RunEvent::Exit stops every process (lib.rs).
             app.exit(0);
         }

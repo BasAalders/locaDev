@@ -2,6 +2,7 @@
 //! folder, and Pull / Fetch on the details page. `git` from the PATH, run
 //! with argument lists; without git, nothing is shown.
 
+use crate::AppState;
 use crate::commands::read_sites;
 use locadev_core::git::{GitStatus, fetch_args, is_repo, parse_status, pull_args, status_args};
 use locadev_core::spawn::{kill_tree_of, quiet};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 /// What a site row shows.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -176,14 +177,25 @@ pub async fn git_status(app: AppHandle, name: String) -> Result<Option<GitStatus
 /// `git pull --ff-only` in the site's folder.
 #[tauri::command]
 pub async fn git_pull(app: AppHandle, name: String) -> Result<GitRun, String> {
-    let path = read_sites(app, move |_, sites| {
-        sites.check_unlocked(&name)?;
-        folder_of(sites, &name)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lock = || state.sites.lock().unwrap_or_else(|p| p.into_inner());
+        // Marked under the sites lock: no backup or restore starts meanwhile.
+        let path = {
+            let mut sites = lock();
+            sites.check_unlocked(&name)?;
+            let path = folder_of(&sites, &name)?;
+            if !sites.pulling.insert(name.clone()) {
+                return Err("A pull is already running.".into());
+            }
+            path
+        };
+        let r = git(&pull_args(&path), Duration::from_secs(120));
+        lock().pulling.remove(&name);
+        r
     })
-    .await?;
-    tauri::async_runtime::spawn_blocking(move || git(&pull_args(&path), Duration::from_secs(120)))
-        .await
-        .map_err(|e| e.to_string())?
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

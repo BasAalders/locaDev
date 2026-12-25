@@ -249,6 +249,8 @@ export interface Backup {
 export interface BackupView {
 	backups: Backup[];
 	busy: boolean;
+	/** A restore stopped halfway: the backup that has the site as it was. */
+	halfway: string | null;
 }
 export interface BackupPreview {
 	/** Files added since the backup, the first 100. */

@@ -4,7 +4,7 @@
 //! and removes the ones added since; what a backup skips is never touched.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +14,12 @@ pub const FILES: &str = "files.zip";
 pub const DB: &str = "db.sql";
 const META: &str = "backup.json";
 const TMP: &str = ".locadev-tmp";
+/// Marks an unfinished restore, beside the backups.
+const HALFWAY: &str = "halfway";
+/// In the project's root during a restore: the files to put back.
+const WORK: &str = ".locadev-restore";
+/// How the error of a restore that changed nothing begins.
+pub const NOTHING: &str = "Nothing was changed";
 pub const DAY: u64 = 86_400;
 const DAYS_KEPT: u64 = 7;
 const MB: u64 = 1024 * 1024;
@@ -31,6 +37,8 @@ pub struct Meta {
     pub auto: bool,
     /// The database in `db.sql`; `None`: the backup has files only.
     pub db: Option<String>,
+    /// The size and checksum of `db.sql`.
+    pub db_sum: Option<(u64, u32)>,
     /// The project folder it was made of.
     pub path: PathBuf,
     /// Folders and links that were there but not saved.
@@ -46,6 +54,7 @@ impl Meta {
             keep: false,
             auto,
             db,
+            db_sum: None,
             path: path.to_path_buf(),
             skipped: Vec::new(),
         }
@@ -103,15 +112,25 @@ fn skips(dir: &Path, root: bool, name: &str) -> bool {
 
 /// Lists the project's files. Links and junctions are not followed.
 pub fn scan(root: &Path) -> Result<Tree, String> {
+    scan_as(root, &BTreeSet::new())
+}
+
+/// [`scan`] for a restore of `backup`: a folder that backup did save (a
+/// `vendor` from before there was a `composer.json`) is not skipped.
+pub fn scan_for(root: &Path, backup: &Path) -> Result<Tree, String> {
+    scan_as(root, &saved(&open_zip(backup)?)?.dirs)
+}
+
+fn scan_as(root: &Path, wanted: &BTreeSet<String>) -> Result<Tree, String> {
     let mut out = Tree::default();
-    walk(root, "", &mut out)?;
+    walk(root, "", wanted, &mut out)?;
     out.files.sort();
     out.dirs.sort();
     out.skipped.sort();
     Ok(out)
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Tree) -> Result<(), String> {
+fn walk(dir: &Path, prefix: &str, wanted: &BTreeSet<String>, out: &mut Tree) -> Result<(), String> {
     let fail = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     for entry in std::fs::read_dir(dir).map_err(|e| fail(dir, e))? {
         let entry = entry.map_err(|e| fail(dir, e))?;
@@ -121,15 +140,18 @@ fn walk(dir: &Path, prefix: &str, out: &mut Tree) -> Result<(), String> {
             return Err(format!("{} has a name that can't be saved", path.display()));
         };
         let rel = format!("{prefix}{name}");
+        if rel == WORK {
+            continue; // Left by a restore that was cut off.
+        }
         let kind = match entry.file_type() {
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(fail(&path, e)),
         };
-        if kind.is_symlink() || skips(dir, prefix.is_empty(), name) {
+        if kind.is_symlink() || (!wanted.contains(&rel) && skips(dir, prefix.is_empty(), name)) {
             out.skipped.push(rel);
         } else if kind.is_dir() {
-            walk(&path, &format!("{rel}/"), out)?;
+            walk(&path, &format!("{rel}/"), wanted, out)?;
             out.dirs.push(rel);
         } else if kind.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -153,15 +175,15 @@ pub fn check_space(bytes: u64, free: Option<u64>) -> Result<(), String> {
 }
 
 /// Makes a backup in `dir` and returns its id: `stamp`, or `stamp-2`… when
-/// there is one already. `dump` writes the database to the path it gets
-/// (called when `meta.db` is set). A failure leaves nothing behind.
+/// there is one already. `more` adds what is not a project file, such as [`DB`], to
+/// the folder it gets. A failure leaves nothing behind.
 pub fn create(
     dir: &Path,
     stamp: &str,
     root: &Path,
     tree: &Tree,
     mut meta: Meta,
-    dump: impl FnOnce(&Path) -> Result<(), String>,
+    more: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
     let id = (1..)
         .map(|n| match n {
@@ -175,12 +197,15 @@ pub fn create(
     std::fs::create_dir_all(&part).map_err(|e| format!("cannot make {}: {e}", part.display()))?;
     meta.skipped = tree.skipped.clone();
     let r = (|| {
+        more(&part)?;
         if meta.db.is_some() {
-            dump(&part.join(DB))?;
+            meta.db_sum =
+                Some(sum(&part.join(DB)).map_err(|e| format!("cannot read the dump: {e}"))?);
         }
         write_zip(&part.join(FILES), root, tree)?;
         write_meta(&part, &meta)?;
-        std::fs::rename(&part, dir.join(&id)).map_err(|e| format!("cannot save the backup: {e}"))
+        patient(|| std::fs::rename(&part, dir.join(&id)))
+            .map_err(|e| format!("cannot save the backup: {e}"))
     })();
     if r.is_err() {
         let _ = std::fs::remove_dir_all(&part);
@@ -350,15 +375,16 @@ fn saved(zip: &Zip) -> Result<Saved, String> {
     Ok(out)
 }
 
+/// Whether `name` is `folder` or something in it.
+fn under(name: &str, folder: &str) -> bool {
+    name.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// What a restore removes: files and folders added since the backup, never
 /// something the backup skipped or would skip today.
 fn added(meta: &Meta, saved: &Saved, now: &Tree) -> (Vec<String>, Vec<String>) {
-    let skipped = |name: &str| {
-        meta.skipped.iter().any(|s| {
-            name.strip_prefix(s.as_str())
-                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
-        })
-    };
+    let skipped = |name: &str| meta.skipped.iter().any(|s| under(name, s));
     let files = now
         .files
         .iter()
@@ -382,7 +408,11 @@ fn meta_of(backup: &Path) -> Result<Meta, String> {
 /// The files a restore would remove.
 pub fn preview(backup: &Path, root: &Path) -> Result<Vec<String>, String> {
     let saved = saved(&open_zip(backup)?)?;
-    Ok(added(&meta_of(backup)?, &saved, &scan(root)?).0)
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let now = scan_as(root, &saved.dirs)?;
+    Ok(added(&meta_of(backup)?, &saved, &now).0)
 }
 
 /// The bytes a restore can write into the project.
@@ -409,36 +439,108 @@ fn link_on_the_way(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn same_content(path: &Path, size: u64, crc: u32) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() == size) {
-        return false;
-    }
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
+        && sum(path).is_ok_and(|s| s == (size, crc))
+}
+
+/// A file's size and checksum (the zip's own: CRC-32).
+fn sum(path: &Path) -> std::io::Result<(u64, u32)> {
+    let mut f = File::open(path)?;
     let mut h = crc32fast::Hasher::new();
     let mut buf = vec![0; 64 * 1024];
+    let mut size = 0;
     loop {
-        match f.read(&mut buf) {
-            Ok(0) => return h.finalize() == crc,
-            Ok(n) => h.update(&buf[..n]),
-            Err(_) => return false,
+        match f.read(&mut buf)? {
+            0 => return Ok((size, h.finalize())),
+            n => {
+                h.update(&buf[..n]);
+                size += n as u64;
+            }
         }
     }
 }
 
-/// Puts the project's files back: checks the whole backup first, removes
-/// what was added since, then writes every file that is different.
-pub fn restore_files(backup: &Path, root: &Path) -> Result<Restored, String> {
+/// Runs a file change; on Windows again for a few seconds while another
+/// program (an editor, a virus scanner) has the file open.
+fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match f() {
+            // Access denied, sharing violation, lock violation.
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && std::time::Instant::now() < end =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Whether the file may be replaced or removed now: asks Windows for exactly
+/// that right, and changes nothing.
+#[cfg(windows)]
+fn replaceable(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(7)
+        .open(path)
+        .map(drop)
+}
+
+#[cfg(not(windows))]
+fn replaceable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Windows refuses to replace a read-only file.
+#[cfg(windows)]
+fn clear_read_only(path: &Path) {
+    if let Ok(m) = std::fs::metadata(path)
+        && m.permissions().readonly()
+    {
+        let mut p = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        let _ = std::fs::set_permissions(path, p);
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_read_only(_path: &Path) {}
+
+/// Puts the project's files back. `before` is the backup just made of how the
+/// project is now: only what is in it is replaced or removed, so nothing can
+/// be lost. Everything is checked and written aside first; an error that
+/// begins with [`NOTHING`] means the project is as it was.
+pub fn restore_files(backup: &Path, before: &Path, root: &Path) -> Result<Restored, String> {
+    let work = root.join(WORK);
+    let _ = std::fs::remove_dir_all(&work);
+    let r = prepare(backup, before, root, &work)
+        .map_err(|e| format!("{NOTHING}: {e}"))
+        .and_then(|plan| apply(plan, root, &work));
+    let _ = std::fs::remove_dir_all(&work);
+    r
+}
+
+/// What a restore is about to do. The new content of `write[n]` is in the
+/// work folder's file `n`.
+struct Plan {
+    write: Vec<String>,
+    remove: Vec<String>,
+    remove_dirs: Vec<String>,
+    dirs: BTreeSet<String>,
+}
+
+fn prepare(backup: &Path, before: &Path, root: &Path, work: &Path) -> Result<Plan, String> {
+    let damaged = |e: std::io::Error| format!("the backup is damaged ({e}).");
     let meta = meta_of(backup)?;
     let mut zip = open_zip(backup)?;
     let saved = saved(&zip)?;
-    // Reading an entry to its end checks its checksum.
-    for i in 0..zip.len() {
-        zip.by_index(i)
-            .map_err(std::io::Error::other)
-            .and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))
-            .map_err(|e| format!("Nothing was changed: the backup is damaged ({e})."))?;
-    }
     if let Some(l) = saved
         .files
         .iter()
@@ -446,14 +548,85 @@ pub fn restore_files(backup: &Path, root: &Path) -> Result<Restored, String> {
         .find_map(|n| link_on_the_way(root, n))
     {
         return Err(format!(
-            "Nothing was changed: {} is a link now, and locaDev does not write through links. Remove the link first.",
+            "{} is a link now, and locaDev does not write through links. Remove the link first.",
             l.display()
         ));
     }
-    let (files, dirs) = added(&meta, &saved, &scan(root)?);
-    for f in &files {
+    let now = scan_as(root, &saved.dirs)?;
+    let (remove, remove_dirs) = added(&meta, &saved, &now);
+    // By exact name: on Windows `A.php` also opens as `a.php`.
+    let here: BTreeSet<&str> = now.files.iter().map(|(n, _)| n.as_str()).collect();
+
+    std::fs::create_dir(work).map_err(|e| format!("cannot make {}: {e}", work.display()))?;
+    let mut write = Vec::new();
+    // Reading an entry to its end checks its checksum.
+    for i in 0..zip.len() {
+        let mut f = zip
+            .by_index(i)
+            .map_err(|e| damaged(std::io::Error::other(e)))?;
+        if f.is_dir() {
+            continue;
+        }
+        let name = f.name().to_string();
+        if here.contains(name.as_str()) && same_content(&root.join(&name), f.size(), f.crc32()) {
+            std::io::copy(&mut f, &mut std::io::sink()).map_err(damaged)?;
+            continue;
+        }
+        let aside = work.join(write.len().to_string());
+        let mut to =
+            File::create(&aside).map_err(|e| format!("cannot write {}: {e}", aside.display()))?;
+        std::io::copy(&mut f, &mut to).map_err(|e| format!("cannot unpack {name}: {e}"))?;
+        write.push(name);
+    }
+
+    // Last, so as little time as possible passes before the change.
+    let kept = contents(before)?;
+    let changed = |n: &str| format!("{n} changed while the site was being saved. Try again.");
+    let removed: BTreeSet<String> = remove.iter().map(|n| n.to_lowercase()).collect();
+    for name in &write {
+        let taken = now.skipped.iter().any(|s| under(s, name));
+        if taken {
+            return Err(format!(
+                "{name} is a folder now, with something in it that backups leave out. Move it away first."
+            ));
+        }
+        // A file that came after the list was made.
+        if !here.contains(name.as_str())
+            && root.join(name).is_file()
+            && !removed.contains(&name.to_lowercase())
+        {
+            return Err(changed(name));
+        }
+    }
+    let replaced = write.iter().filter(|n| here.contains(n.as_str()));
+    for name in replaced.chain(&remove) {
+        let path = root.join(name);
+        let safe = kept
+            .get(name)
+            .is_some_and(|(size, crc)| same_content(&path, *size, *crc));
+        // One that is gone by itself needs no copy.
+        if !safe && path.exists() {
+            return Err(changed(name));
+        }
+        if safe {
+            patient(|| replaceable(&path)).map_err(|e| {
+                format!("{name} can't be replaced now. Close the program that uses it. ({e})")
+            })?;
+        }
+    }
+    Ok(Plan {
+        write,
+        remove,
+        remove_dirs,
+        dirs: saved.dirs,
+    })
+}
+
+fn apply(plan: Plan, root: &Path, work: &Path) -> Result<Restored, String> {
+    for f in &plan.remove {
         let p = root.join(f);
-        match std::fs::remove_file(&p) {
+        clear_read_only(&p);
+        match patient(|| std::fs::remove_file(&p)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("cannot remove {}: {e}", p.display()));
             }
@@ -461,40 +634,67 @@ pub fn restore_files(backup: &Path, root: &Path) -> Result<Restored, String> {
         }
     }
     // Deepest first; one that still holds something skipped stays.
-    for d in dirs.iter().rev() {
+    for d in plan.remove_dirs.iter().rev() {
         let _ = std::fs::remove_dir(root.join(d));
     }
-    for d in &saved.dirs {
+    for d in &plan.dirs {
         let p = root.join(d);
         std::fs::create_dir_all(&p).map_err(|e| format!("cannot make {}: {e}", p.display()))?;
     }
-    let mut out = Restored {
-        written: Vec::new(),
-        removed: files.len(),
-    };
+    for (n, name) in plan.write.iter().enumerate() {
+        let path = root.join(name);
+        clear_read_only(&path);
+        patient(|| std::fs::rename(work.join(n.to_string()), &path))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(Restored {
+        written: plan.write,
+        removed: plan.remove.len(),
+    })
+}
+
+/// Every file in a backup, with its size and checksum.
+fn contents(backup: &Path) -> Result<BTreeMap<String, (u64, u32)>, String> {
+    let mut zip = open_zip(backup)?;
+    let mut out = BTreeMap::new();
     for i in 0..zip.len() {
-        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
-        if f.is_dir() {
-            continue;
-        }
-        let name = f.name().to_string();
-        let path = root.join(&name);
-        if same_content(&path, f.size(), f.crc32()) {
-            continue;
-        }
-        let mut tmp = path.as_os_str().to_os_string();
-        tmp.push(TMP);
-        let tmp = PathBuf::from(tmp);
-        let r = File::create(&tmp)
-            .and_then(|mut to| std::io::copy(&mut f, &mut to))
-            .and_then(|_| std::fs::rename(&tmp, &path));
-        if let Err(e) = r {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("cannot write {}: {e}", path.display()));
-        }
-        out.written.push(name);
+        let f = zip
+            .by_index_raw(i)
+            .map_err(|e| format!("The backup is damaged: {e}"))?;
+        out.insert(f.name().to_string(), (f.size(), f.crc32()));
     }
     Ok(out)
+}
+
+/// Refuses a database file that is not as it was saved.
+pub fn check_db(backup: &Path, meta: &Meta) -> Result<(), String> {
+    match (&meta.db, meta.db_sum) {
+        (None, _) => Ok(()),
+        (Some(_), Some((size, crc))) if same_content(&backup.join(DB), size, crc) => Ok(()),
+        _ => Err("the backup's database file is damaged or missing.".into()),
+    }
+}
+
+/// The "before restore" backup of a restore that did not finish, for as long
+/// as that backup is there.
+pub fn halfway(dir: &Path) -> Option<String> {
+    let id = std::fs::read_to_string(dir.join(HALFWAY)).ok()?;
+    find(dir, &id).is_ok().then_some(id)
+}
+
+/// Written before a restore changes anything, so it survives a crash.
+/// `false`: an earlier restore is still marked, and its backup counts.
+pub fn mark_halfway(dir: &Path, id: &str) -> Result<bool, String> {
+    if halfway(dir).is_some() {
+        return Ok(false);
+    }
+    std::fs::write(dir.join(HALFWAY), id)
+        .map(|()| true)
+        .map_err(|e| format!("cannot write in {}: {e}", dir.display()))
+}
+
+pub fn clear_halfway(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(HALFWAY));
 }
 
 #[cfg(test)]
@@ -539,6 +739,23 @@ mod tests {
             let meta = Meta::new("", created, false, None, &self.root);
             let id = create(&self.dir, stamp, &self.root, &tree, meta, |_| Ok(())).unwrap();
             self.dir.join(id)
+        }
+    }
+
+    impl T {
+        /// What the app does: back up how it is now, then restore.
+        fn before(&self, backup: &Path, meanwhile: impl FnOnce()) -> Result<PathBuf, String> {
+            let tree = scan_for(&self.root, backup)?;
+            let meta = Meta::new("", 2000, true, None, &self.root);
+            let id = create(&self.dir, "before", &self.root, &tree, meta, |_| {
+                meanwhile();
+                Ok(())
+            })?;
+            Ok(self.dir.join(id))
+        }
+        fn restore(&self, backup: &Path) -> Result<Restored, String> {
+            let before = self.before(backup, || ())?;
+            restore_files(backup, &before, &self.root)
         }
     }
 
@@ -593,7 +810,7 @@ mod tests {
         std::fs::remove_file(t.root.join("app/gone.php")).unwrap();
         std::fs::remove_dir(t.root.join("empty")).unwrap();
         assert_eq!(preview(&b, &t.root).unwrap(), ["new/deep/file.php"]);
-        let r = restore_files(&b, &t.root).unwrap();
+        let r = t.restore(&b).unwrap();
         assert_eq!((r.written.len(), r.removed), (2, 1));
         assert_eq!(t.read("index.php").as_deref(), Some("old"));
         assert_eq!(t.read("app/gone.php").as_deref(), Some("deleted later"));
@@ -617,7 +834,7 @@ mod tests {
         bad[at] ^= 0xff;
         for bytes in [&bad[..], &good[..good.len() / 2]] {
             std::fs::write(&zip, bytes).unwrap();
-            assert!(restore_files(&b, &t.root).is_err());
+            assert!(t.restore(&b).is_err());
             assert_eq!(t.read("a.php").as_deref(), Some("changed"));
             assert!(t.root.join("new.php").exists());
         }
@@ -636,7 +853,7 @@ mod tests {
         t.write("node_modules/a.js", "n");
         t.write(".git/new-commit", "c");
         assert_eq!(preview(&b, &t.root).unwrap(), ["package.json"]);
-        restore_files(&b, &t.root).unwrap();
+        t.restore(&b).unwrap();
         for f in ["composer.json", "vendor/autoload.php", ".git/new-commit"] {
             assert!(t.root.join(f).exists(), "{f}");
         }
@@ -651,7 +868,7 @@ mod tests {
         std::fs::remove_dir_all(t.root.join("two")).unwrap();
         t.write("one/now.txt", "folder");
         t.write("two", "file");
-        restore_files(&b, &t.root).unwrap();
+        t.restore(&b).unwrap();
         assert_eq!(t.read("one").as_deref(), Some("file"));
         assert_eq!(t.read("two/in.txt").as_deref(), Some("folder"));
     }
@@ -669,13 +886,13 @@ mod tests {
             names(&scan(&t.root).unwrap()),
             ["public/index.php", "storage/a.txt"]
         );
-        restore_files(&b, &t.root).unwrap();
+        t.restore(&b).unwrap();
         assert!(t.root.join("public/link/mine.txt").exists());
         // `storage` is a link now: refused before anything changes.
         std::fs::remove_dir_all(t.root.join("storage")).unwrap();
         std::os::unix::fs::symlink(&out, t.root.join("storage")).unwrap();
         t.write("new.php", "new");
-        let e = restore_files(&b, &t.root).unwrap_err();
+        let e = t.restore(&b).unwrap_err();
         assert!(e.contains("storage"), "{e}");
         assert!(!out.join("a.txt").exists());
         assert!(t.root.join("new.php").exists());
@@ -757,5 +974,111 @@ mod tests {
         let e = check_space(100 * MB, Some(599 * MB)).unwrap_err();
         assert!(e.contains("600 MB"), "{e}");
         assert!(check_space(100 * MB, None).is_ok(), "unknown: tried");
+    }
+
+    #[test]
+    fn what_changes_while_the_safety_backup_is_made_is_never_lost() {
+        let t = setup(&[("a.php", "a"), ("b.php", "b")]);
+        let b = t.back_up();
+        t.write("a.php", "mine 1");
+        // Added after the list of files was made.
+        let before = t.before(&b, || t.write("mine.php", "new")).unwrap();
+        let e = restore_files(&b, &before, &t.root).unwrap_err();
+        assert!(e.starts_with(NOTHING) && e.contains("mine.php"), "{e}");
+        assert_eq!(t.read("mine.php").as_deref(), Some("new"));
+        assert_eq!(t.read("a.php").as_deref(), Some("mine 1"));
+        // Changed after it was saved.
+        let before = t.before(&b, || ()).unwrap();
+        t.write("a.php", "mine 2");
+        let e = restore_files(&b, &before, &t.root).unwrap_err();
+        assert!(e.starts_with(NOTHING) && e.contains("a.php"), "{e}");
+        assert_eq!(t.read("a.php").as_deref(), Some("mine 2"));
+        assert!(!t.root.join(WORK).exists(), "nothing left behind");
+    }
+
+    #[test]
+    fn a_vendor_that_was_saved_goes_back_whole_and_can_be_undone() {
+        let t = setup(&[("vendor/x.php", "old")]);
+        let b = t.back_up();
+        t.write("composer.json", "{}");
+        t.write("vendor/x.php", "patched");
+        t.write("vendor/autoload.php", "new");
+        assert_eq!(
+            preview(&b, &t.root).unwrap(),
+            ["composer.json", "vendor/autoload.php"]
+        );
+        let before = t.before(&b, || ()).unwrap();
+        restore_files(&b, &before, &t.root).unwrap();
+        assert_eq!(t.read("vendor/x.php").as_deref(), Some("old"));
+        assert!(!t.root.join("vendor/autoload.php").exists());
+        t.restore(&before).unwrap();
+        assert_eq!(t.read("vendor/x.php").as_deref(), Some("patched"));
+        assert_eq!(t.read("vendor/autoload.php").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_very_long_file_name_goes_back() {
+        let name = "n".repeat(250);
+        let t = setup(&[(&name, "old")]);
+        let b = t.back_up();
+        t.write(&name, "new");
+        t.restore(&b).unwrap();
+        assert_eq!(t.read(&name).as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_file_whose_place_holds_something_not_saved_is_refused_first() {
+        let t = setup(&[("lib", "a file")]);
+        let b = t.back_up();
+        std::fs::remove_file(t.root.join("lib")).unwrap();
+        t.write("lib/.git/HEAD", "ref");
+        t.write("new.php", "new");
+        let e = t.restore(&b).unwrap_err();
+        assert!(e.starts_with(NOTHING) && e.contains("lib"), "{e}");
+        assert!(t.root.join("new.php").exists());
+    }
+
+    #[test]
+    fn a_deleted_project_folder_comes_back() {
+        let t = setup(&[("app/a.php", "a")]);
+        let b = t.back_up();
+        std::fs::remove_dir_all(&t.root).unwrap();
+        assert!(preview(&b, &t.root).unwrap().is_empty());
+        std::fs::create_dir(&t.root).unwrap();
+        t.restore(&b).unwrap();
+        assert_eq!(t.read("app/a.php").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_damaged_database_file_is_seen() {
+        let t = setup(&[("a.php", "a")]);
+        let tree = scan(&t.root).unwrap();
+        let meta = Meta::new("", 1, false, Some("shop".into()), &t.root);
+        let id = create(&t.dir, "s", &t.root, &tree, meta, |p| {
+            std::fs::write(p.join(DB), "INSERT 1;\nINSERT 2;").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let b = t.dir.join(id);
+        let meta = read_meta(&b).unwrap();
+        assert!(check_db(&b, &meta).is_ok());
+        std::fs::write(b.join(DB), "INSERT 1;\n").unwrap();
+        assert!(check_db(&b, &meta).is_err());
+    }
+
+    #[test]
+    fn a_halfway_restore_is_remembered_with_its_first_safety_backup() {
+        let t = setup(&[("a.php", "a")]);
+        assert_eq!(halfway(&t.dir), None);
+        t.back_up_at("1", 1);
+        t.back_up_at("2", 2);
+        assert!(mark_halfway(&t.dir, "1").unwrap());
+        assert!(!mark_halfway(&t.dir, "2").unwrap(), "the first one counts");
+        assert_eq!(halfway(&t.dir).as_deref(), Some("1"));
+        assert_eq!(list(&t.dir, 2).len(), 2, "the mark is not a backup");
+        delete(&t.dir, "1").unwrap();
+        assert_eq!(halfway(&t.dir), None, "gone with its backup");
+        assert!(mark_halfway(&t.dir, "2").unwrap());
+        clear_halfway(&t.dir);
+        assert_eq!(halfway(&t.dir), None);
     }
 }

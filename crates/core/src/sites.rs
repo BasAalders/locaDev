@@ -151,6 +151,8 @@ pub struct Sites<E: Effects> {
     pub share_attempts: u64,
     /// Sites being restored: they stay off, and nothing works in their folder.
     pub locked: BTreeSet<String>,
+    /// Sites `git pull` runs in now.
+    pub pulling: BTreeSet<String>,
     pub effects: E,
 }
 
@@ -179,6 +181,7 @@ impl<E: Effects> Sites<E> {
             dev_errors: BTreeMap::new(),
             held: BTreeMap::new(),
             locked: BTreeSet::new(),
+            pulling: BTreeSet::new(),
             shares: BTreeMap::new(),
             share_attempts: 0,
             effects,
@@ -627,6 +630,7 @@ impl<E: Effects> Sites<E> {
         let Some(site) = self.cfg.site(name).cloned() else {
             return Err(SiteError::Other(format!("there is no site called {name}")));
         };
+        self.check_unlocked(name)?;
         // Its keys are Laravel's (M6 design). Turning it off stays possible
         // for any site, so a `.env` is never stuck pointed at locaDev.
         if on && site.kind() != SiteKind::Laravel {
@@ -875,6 +879,24 @@ impl<E: Effects> Sites<E> {
             return Err(e.into());
         }
         Ok(())
+    }
+
+    /// The sites whose project is inside the folder of site `name`.
+    pub fn sites_within(&self, name: &str) -> Vec<String> {
+        let norm = |p: &Path| {
+            let p = p.to_string_lossy().replace('\\', "/").to_lowercase();
+            format!("{}/", p.trim_end_matches('/'))
+        };
+        let Some(root) = self.cfg.site(name).map(|s| norm(&s.path)) else {
+            return Vec::new();
+        };
+        self.cfg
+            .sites
+            .iter()
+            .filter(|s| s.name != name && s.kind() != SiteKind::Proxy)
+            .filter(|s| norm(&s.path).starts_with(&root))
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// Refuses work on a site that is being restored.
@@ -2935,8 +2957,22 @@ mod tests {
         assert!(e.contains("being restored"), "{e}");
         assert!(!t.sites.on.contains("shop"));
         assert!(t.sites.remove("shop").is_err());
+        assert!(t.sites.set_env_switch("shop", true).is_err());
         assert!(t.sites.cfg.site("shop").is_some());
         t.sites.locked.clear();
         t.sites.set_on("shop", true).unwrap();
+    }
+
+    #[test]
+    fn a_project_inside_another_sites_folder_is_found() {
+        let mut t = setup();
+        let inner = t.projects.join("shop").join("packages").join("blog");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(t.projects.join("shop2")).unwrap();
+        t.sites.add(&t.projects.join("shop"), None).unwrap();
+        t.sites.add(&inner, None).unwrap();
+        t.sites.add(&t.projects.join("shop2"), None).unwrap();
+        assert_eq!(t.sites.sites_within("shop"), ["blog"]);
+        assert!(t.sites.sites_within("blog").is_empty());
     }
 }

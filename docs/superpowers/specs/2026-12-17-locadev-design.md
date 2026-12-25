@@ -394,6 +394,7 @@ Plans: `docs/superpowers/plans/2026-12-18-m5a-php-and-tools.md` and `2026-12-18-
    - **M6b WordPress**: WP-CLI, WordPress sites, New WordPress site, Bring in a database.
 
 7. **M7 Developer features and the full vpsManager look** *(owner picked, 2026-12-21; built 2026-12-22)*: Xdebug switch, Database snapshots, Redis, Dumps, Command palette, Proxy any port, Scheduler and commands, Logs, .env editor, Git on sites, Doctor, and every Appearance option vpsManager has. Details: `2026-12-21-m7-developer-features-design.md`.
+8. **Site backups** *(owner approved, 2026-12-25)*: files and database together, for a week or kept. Details: `2026-12-25-site-backups-design.md`.
 
 Each milestone gets its own plan before work starts and ends usable and testable through self-update.
 

@@ -44,6 +44,15 @@
 	let deleting = $state<Backup | null>(null);
 	const busy = $derived(!!working || !!v?.busy);
 
+	const halfway = $derived(v?.backups.find((b) => b.id === v?.halfway));
+
+	// A snapshot, or a job from before this page opened: look until it ends.
+	$effect(() => {
+		if (!v?.busy || working) return;
+		const t = setTimeout(() => void load(), 2000);
+		return () => clearTimeout(t);
+	});
+
 	const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	const when = (b: Backup) => fmt.format(new Date(b.created * 1000));
 
@@ -156,6 +165,11 @@
 				/>
 				<Button type="submit" size="sm" variant="primary" icon={Archive} loading={working === 'take'} disabled={busy}>Back up now</Button>
 			</form>
+			{#if halfway && !busy}
+				<p class="small halfway" role="alert">
+					A restore of this site stopped halfway. Restore the backup of {when(halfway)} to get the site back as it was.
+				</p>
+			{/if}
 			{#if working === 'restore'}
 				<p class="small muted" role="status">Restoring… the site is off until it is done. This can take a while for a big site.</p>
 			{:else if working === 'take'}
@@ -282,6 +296,13 @@
 	.acts {
 		display: flex;
 		gap: 4px;
+	}
+	.halfway {
+		margin: 0;
+		padding: 10px 12px;
+		color: var(--warning-text);
+		border: 1px solid var(--warning);
+		border-radius: var(--radius-md);
 	}
 	.exp {
 		font-size: var(--text-xs);

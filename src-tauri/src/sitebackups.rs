@@ -7,17 +7,21 @@ use crate::commands::{read_sites, with_sites};
 use crate::doctor::disk_free;
 use crate::snapshots::{db_exists, dump_to, load_db, now, now_secs, with_mariadb};
 use locadev_core::config::SiteKind;
+use locadev_core::envswitch;
 use locadev_core::gate::Work;
 use locadev_core::paths::DataDirs;
 use locadev_core::project::inspect;
 use locadev_core::sitebackup::{self as sb, Backup, Meta};
+use locadev_core::snapshots::recreate_sql;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// How a restore that changed something and then failed begins.
-const HALFWAY: &str = "The restore stopped halfway";
+/// What the `.env` switch keeps for the site, in a backup.
+const KEPT_ENV: &str = "env-switch.json";
+
+type AllSites = locadev_core::sites::Sites<crate::effects::RealEffects>;
 
 /// How many of the files a restore removes are named in its confirmation.
 const NAMED: usize = 100;
@@ -27,6 +31,8 @@ pub struct BackupView {
     pub backups: Vec<Backup>,
     /// A backup, restore or snapshot of this site runs now.
     pub busy: bool,
+    /// A restore stopped halfway: the backup that has the site as it was.
+    pub halfway: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +65,9 @@ impl Target {
     fn dir(&self) -> PathBuf {
         self.dirs.site_backups().join(&self.name)
     }
+    fn kept_env(&self) -> PathBuf {
+        envswitch::backup_file(&self.dirs, &self.name)
+    }
 }
 
 async fn target(app: AppHandle, name: String) -> Result<Target, String> {
@@ -78,51 +87,91 @@ async fn target(app: AppHandle, name: String) -> Result<Target, String> {
 }
 
 /// Saves the site as it is now; returns the backup's id. `db`: the database
-/// that goes with it, left out when it does not exist yet.
-fn take(t: &Target, db: Option<String>, label: &str, auto: bool) -> Result<String, String> {
+/// that goes with it, left out when it does not exist yet. `before`: the
+/// backup a restore is about to put back.
+fn take(
+    t: &Target,
+    db: Option<String>,
+    label: &str,
+    before: Option<&Path>,
+) -> Result<String, String> {
     if !t.root.is_dir() {
         return Err(format!("{} is not there.", t.root.display()));
     }
-    let tree = sb::scan(&t.root)?;
+    let tree = match before {
+        Some(backup) => sb::scan_for(&t.root, backup)?,
+        None => sb::scan(&t.root)?,
+    };
     sb::check_space(tree.bytes(), disk_free(&t.dirs.root))?;
     let db = match db {
         Some(db) if db_exists(&t.dirs, &db)? => Some(db),
         _ => None,
     };
-    let meta = Meta::new(label, now_secs(), auto, db.clone(), &t.root);
-    sb::create(&t.dir(), &now(), &t.root, &tree, meta, |out| {
-        dump_to(&t.dirs, db.as_deref().unwrap_or_default(), out)
+    let meta = Meta::new(label, now_secs(), before.is_some(), db.clone(), &t.root);
+    sb::create(&t.dir(), &now(), &t.root, &tree, meta, |part| {
+        if let Some(db) = &db {
+            dump_to(&t.dirs, db, &part.join(sb::DB))?;
+        }
+        copy_or_remove(&t.kept_env(), &part.join(KEPT_ENV))
     })
+}
+
+/// Makes `to` the same as `from`, which may not exist.
+fn copy_or_remove(from: &Path, to: &Path) -> Result<(), String> {
+    let r = if from.is_file() {
+        to.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(from, to).map(drop))
+    } else if to.exists() {
+        std::fs::remove_file(to)
+    } else {
+        Ok(())
+    };
+    r.map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
 /// Backs up how the site is now, then puts files and database back. The
 /// site is off and locked.
 fn restore(t: &Target, backup: &Path, meta: &Meta) -> Result<RestoreView, String> {
-    let unchanged = |e: String| format!("Nothing was changed: {e}");
-    let sql = backup.join(sb::DB);
-    if meta.db.is_some() && !sql.is_file() {
-        return Err(unchanged("the backup's database file is missing.".into()));
+    let unchanged = |e: String| format!("{}: {e}", sb::NOTHING);
+    sb::check_db(backup, meta).map_err(unchanged)?;
+    if let Some(db) = &meta.db {
+        recreate_sql(db).map_err(unchanged)?;
     }
+    // A project that was deleted comes back whole.
+    std::fs::create_dir_all(&t.root)
+        .map_err(|e| unchanged(format!("cannot make {}: {e}", t.root.display())))?;
+    let sql = backup.join(sb::DB);
+    let sql_size = std::fs::metadata(&sql).map_or(0, |m| m.len());
     sb::saved_bytes(backup)
-        .and_then(|n| sb::check_space(n, disk_free(&t.root)))
+        .and_then(|n| sb::check_space(n + sql_size, disk_free(&t.root)))
         .map_err(unchanged)?;
     // The database that is about to be replaced, whatever .env says now.
     let db = meta.db.clone().or_else(|| t.db.clone());
-    take(t, db, "", true)
+    let before = take(t, db, "", Some(backup))
         .map_err(|e| unchanged(format!("the backup before the restore failed: {e}")))?;
+    let marked = sb::mark_halfway(&t.dir(), &before).map_err(unchanged)?;
     let halfway = |e: String| {
-        format!("{HALFWAY}: {e}. The \"Before restore\" backup has the site as it was.")
+        format!(
+            "The restore stopped halfway: {e}. The \"Before restore\" backup has the site as it was."
+        )
     };
-    let files = sb::restore_files(backup, &t.root).map_err(|e| {
-        if e.starts_with("Nothing was changed") {
-            e
-        } else {
-            halfway(e)
+    let files = match sb::restore_files(backup, &t.dir().join(&before), &t.root) {
+        Ok(files) => files,
+        Err(e) if e.starts_with(sb::NOTHING) => {
+            if marked {
+                sb::clear_halfway(&t.dir());
+            }
+            return Err(e);
         }
-    })?;
+        Err(e) => return Err(halfway(e)),
+    };
+    // What the .env switch kept belongs to the .env that is back now.
+    copy_or_remove(&backup.join(KEPT_ENV), &t.kept_env()).map_err(halfway)?;
     if let Some(db) = &meta.db {
         load_db(&t.dirs, db, &sql).map_err(halfway)?;
     }
+    sb::clear_halfway(&t.dir());
     let mut notes = Vec::new();
     for (lock, command) in [
         ("composer.lock", "composer install"),
@@ -148,16 +197,31 @@ async fn alone<T>(
     name: &str,
     job: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    let state = app.state::<AppState>();
-    let _pass = state
+    let _pass = app
+        .state::<AppState>()
         .gate
         .begin(Work::Backup)
         .map_err(|w| w.busy().to_string())?;
-    state.snapshots.begin(name)?;
-    let r = job.await;
-    state.snapshots.end();
-    let _ = app.emit("backups-changed", name);
-    r
+    let _job = Job::begin(app, name)?;
+    job.await
+}
+
+/// The one-at-a-time job slot that snapshots use too; let go when dropped,
+/// so also after a crash.
+struct Job(AppHandle, String);
+
+impl Job {
+    fn begin(app: &AppHandle, name: &str) -> Result<Job, String> {
+        app.state::<AppState>().snapshots.begin(name)?;
+        Ok(Job(app.clone(), name.to_string()))
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.0.state::<AppState>().snapshots.end();
+        let _ = self.0.emit("backups-changed", &self.1);
+    }
 }
 
 /// Runs `job` off the main thread, with MariaDB up when it needs it.
@@ -180,6 +244,7 @@ pub async fn backup_list(app: AppHandle, name: String) -> Result<BackupView, Str
     let busy = app.state::<AppState>().snapshots.running(&t.name);
     tauri::async_runtime::spawn_blocking(move || BackupView {
         backups: sb::list(&t.dir(), now_secs()),
+        halfway: if busy { None } else { sb::halfway(&t.dir()) },
         busy,
     })
     .await
@@ -190,8 +255,13 @@ pub async fn backup_list(app: AppHandle, name: String) -> Result<BackupView, Str
 pub async fn backup_take(app: AppHandle, name: String, label: String) -> Result<String, String> {
     let t = target(app.clone(), name.clone()).await?;
     alone(&app, &name, async {
+        let site = name.clone();
+        read_sites(app.clone(), move |state, sites| {
+            check_quiet(state, sites, &[site])
+        })
+        .await?;
         run(app.clone(), t.db.is_some(), move || {
-            take(&t, t.db.clone(), &label, false)
+            take(&t, t.db.clone(), &label, None)
         })
         .await
     })
@@ -233,7 +303,8 @@ pub async fn backup_restore(
     let meta = sb::read_meta(&backup).ok_or("The backup can't be read.")?;
     sb::check_folder(&meta, &t.root)?;
     alone(&app, &name, async {
-        let was_on = lock(&app, &name).await?;
+        let (was_on, locked) = lock(&app, &name).await?;
+        let dir = t.dir();
         let mariadb = meta.db.is_some() || t.db.is_some();
         let job_app = app.clone();
         let site = name.clone();
@@ -242,35 +313,57 @@ pub async fn backup_restore(
             restore(&t, &backup, &meta)
         })
         .await;
-        unlock(&app, &name, was_on, r).await
+        // Halfway, or cut off by a crash: it stays off.
+        let again = was_on && sb::halfway(&dir).is_none();
+        unlock(&app, &name, locked, again, r).await
     })
     .await
 }
 
-/// Turns the site off and keeps it off; returns whether it was on.
-async fn lock(app: &AppHandle, name: &str) -> Result<bool, String> {
+/// Refuses while an install or a pull changes one of these sites' files.
+fn check_quiet(state: &AppState, sites: &AllSites, names: &[String]) -> Result<(), String> {
+    let installs = state.installs.lock().unwrap_or_else(|p| p.into_inner());
+    for n in names {
+        if installs.get(n).is_some_and(|i| i.running) {
+            return Err(format!("Wait until the install of {n}.bas is done."));
+        }
+        if sites.pulling.contains(n) {
+            return Err(format!("Wait until the Git pull of {n}.bas is done."));
+        }
+    }
+    Ok(())
+}
+
+/// Turns the site off and keeps it off, with the sites inside its folder.
+/// Returns whether it was on, and which sites are locked now.
+async fn lock(app: &AppHandle, name: &str) -> Result<(bool, Vec<String>), String> {
     let site = name.to_string();
     let state_app = app.clone();
     let r = with_sites(app.clone(), move |s| {
-        // Installs start under the sites lock too, so none slips in between.
-        let installs = &state_app.state::<AppState>().installs;
-        if installs
-            .lock()
-            .unwrap()
-            .get(&site)
-            .is_some_and(|i| i.running)
-        {
-            return Err("Wait until the install of this site is done.".to_string());
+        let state = state_app.state::<AppState>();
+        let inner = s.sites_within(&site);
+        for i in &inner {
+            if s.on.contains(i) || state.commands.view(i).is_some_and(|c| c.running) {
+                return Err(format!(
+                    "The project of {i}.bas is inside this site's folder. Turn {i}.bas off first."
+                ));
+            }
         }
+        let mut names = inner;
+        names.push(site.clone());
+        // Installs and pulls start under the sites lock too: none slips in.
+        check_quiet(&state, s, &names)?;
         let was_on = s.on.contains(&site);
         s.set_on(&site, false).map_err(|e| e.to_string())?;
-        s.locked.insert(site);
-        Ok::<_, String>(was_on)
+        s.locked.extend(names.iter().cloned());
+        Ok((was_on, names))
     })
     .await;
-    app.state::<AppState>()
-        .commands
-        .after_switch(name, false, &r.as_ref().map(|_| ()));
+    if r.is_ok() {
+        app.state::<AppState>()
+            .commands
+            .after_switch(name, false, &Ok::<_, String>(()));
+    }
     r
 }
 
@@ -287,18 +380,19 @@ fn wait_for_command(app: &AppHandle, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Lets the site go; one that was on goes on again when the restore worked.
-/// or changed nothing. Halfway leaves it off, so nothing half-restored runs.
+/// Lets the sites go; `again`: the restored one goes on again.
 async fn unlock(
     app: &AppHandle,
     name: &str,
-    was_on: bool,
+    locked: Vec<String>,
+    again: bool,
     r: Result<RestoreView, String>,
 ) -> Result<RestoreView, String> {
     let site = name.to_string();
-    let again = was_on && !matches!(&r, Err(e) if e.starts_with(HALFWAY));
     let on = with_sites(app.clone(), move |s| {
-        s.locked.remove(&site);
+        for n in &locked {
+            s.locked.remove(n);
+        }
         if again {
             s.set_on(&site, true).map_err(|e| e.to_string())
         } else {
@@ -322,13 +416,11 @@ async fn change(
     f: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     let t = target(app.clone(), name).await?;
-    app.state::<AppState>().snapshots.begin(&t.name)?;
-    let r = tauri::async_runtime::spawn_blocking(move || f(&t.dir()))
+    let _job = Job::begin(&app, &t.name)?;
+    tauri::async_runtime::spawn_blocking(move || f(&t.dir()))
         .await
         .map_err(|e| e.to_string())
-        .and_then(|r| r);
-    app.state::<AppState>().snapshots.end();
-    r
+        .and_then(|r| r)
 }
 
 #[tauri::command]
@@ -350,11 +442,9 @@ pub fn start_cleanup(app: AppHandle, dirs: DataDirs) {
                 .flatten()
                 .flatten()
             {
-                let snapshots = &app.state::<AppState>().snapshots;
                 // Busy: the next hour will do.
-                if snapshots.begin(&e.file_name().to_string_lossy()).is_ok() {
+                if let Ok(_job) = Job::begin(&app, &e.file_name().to_string_lossy()) {
                     sb::prune(&e.path(), now_secs());
-                    snapshots.end();
                 }
             }
             std::thread::sleep(Duration::from_secs(3600));
@@ -419,7 +509,7 @@ mod tests {
         let (tmp, t) = setup();
         let rows = || std::fs::read_to_string(tmp.path().join("db/shop")).unwrap();
         let page = || std::fs::read_to_string(t.root.join("index.php")).unwrap();
-        let id = take(&t, t.db.clone(), " before update ", false).unwrap();
+        let id = take(&t, t.db.clone(), " before update ", None).unwrap();
         std::fs::write(t.root.join("index.php"), "new").unwrap();
         std::fs::write(t.root.join("composer.lock"), "{}").unwrap();
         std::fs::write(tmp.path().join("db/shop"), "new rows").unwrap();
@@ -444,7 +534,7 @@ mod tests {
     #[test]
     fn a_site_whose_env_is_gone_still_gets_its_database_back() {
         let (tmp, mut t) = setup();
-        let id = take(&t, t.db.clone(), "", false).unwrap();
+        let id = take(&t, t.db.clone(), "", None).unwrap();
         std::fs::write(tmp.path().join("db/shop"), "new rows").unwrap();
         t.db = None;
         let (b, m) = open(&t, &id);
@@ -463,7 +553,7 @@ mod tests {
     #[test]
     fn a_failed_backup_before_the_restore_changes_nothing() {
         let (tmp, t) = setup();
-        let id = take(&t, t.db.clone(), "", false).unwrap();
+        let id = take(&t, t.db.clone(), "", None).unwrap();
         std::fs::write(t.root.join("index.php"), "new").unwrap();
         let dump = t.dirs.tool("mariadb").join("bin").join("mariadb-dump");
         std::fs::write(&dump, "#!/bin/sh\necho 'disk full' >&2\nexit 2\n").unwrap();
@@ -486,9 +576,65 @@ mod tests {
     #[test]
     fn a_database_that_does_not_exist_yet_is_left_out() {
         let (_tmp, t) = setup();
-        let id = take(&t, Some("not_made".into()), "", false).unwrap();
+        let id = take(&t, Some("not_made".into()), "", None).unwrap();
         let (b, m) = open(&t, &id);
         assert_eq!(m.db, None);
         assert!(!b.join(sb::DB).exists());
+    }
+
+    #[test]
+    fn the_env_switch_goes_back_with_its_env() {
+        let (_tmp, t) = setup();
+        let kept = t.kept_env();
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "real values").unwrap();
+        let on = take(&t, t.db.clone(), "", None).unwrap();
+        // The switch goes off: the kept values are gone.
+        std::fs::remove_file(&kept).unwrap();
+        let off = take(&t, t.db.clone(), "", None).unwrap();
+        let (b, m) = open(&t, &on);
+        restore(&t, &b, &m).unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "real values");
+        let (b, m) = open(&t, &off);
+        restore(&t, &b, &m).unwrap();
+        assert!(!kept.exists());
+    }
+
+    #[test]
+    fn a_restore_that_stops_halfway_is_remembered_until_one_works() {
+        let (_tmp, t) = setup();
+        let id = take(&t, t.db.clone(), "", None).unwrap();
+        std::fs::write(t.root.join("index.php"), "new").unwrap();
+        let exe = t.dirs.tool("mariadb").join("bin").join("mariadb");
+        let good = std::fs::read(&exe).unwrap();
+        let listing =
+            "#!/bin/sh\ncase \"$*\" in *\"SHOW DATABASES\"*) echo shop;; *) exit 1;; esac\n";
+        std::fs::write(&exe, listing).unwrap();
+        let (b, m) = open(&t, &id);
+        let e = restore(&t, &b, &m).unwrap_err();
+        assert!(e.contains("halfway"), "{e}");
+        let before = sb::halfway(&t.dir()).unwrap();
+        assert!(open(&t, &before).1.auto);
+        std::fs::write(&exe, good).unwrap();
+        let (b, m) = open(&t, &before);
+        restore(&t, &b, &m).unwrap();
+        assert_eq!(sb::halfway(&t.dir()), None);
+        assert_eq!(
+            std::fs::read_to_string(t.root.join("index.php")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn a_deleted_project_comes_back() {
+        let (_tmp, t) = setup();
+        let id = take(&t, t.db.clone(), "", None).unwrap();
+        std::fs::remove_dir_all(&t.root).unwrap();
+        let (b, m) = open(&t, &id);
+        restore(&t, &b, &m).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(t.root.join("index.php")).unwrap(),
+            "old"
+        );
     }
 }
